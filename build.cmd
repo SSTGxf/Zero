@@ -10,7 +10,7 @@ if not exist build mkdir build
 pushd build
 set "FLAGS=/nologo /std:c++20 /EHsc /O2 /MT /W4 /WX /c"
 cl %FLAGS% ..\zero.cpp || exit /b 1
-cl %FLAGS% /arch:AVX2 ..\vector.cpp || exit /b 1
-link /nologo zero.obj vector.obj /out:zero.exe || exit /b 1
+cl %FLAGS% /arch:AVX2 ..\vector.cpp ..\gemm.cpp || exit /b 1
+link /nologo zero.obj vector.obj gemm.obj /out:zero.exe || exit /b 1
 popd
 echo Built build\zero.exe

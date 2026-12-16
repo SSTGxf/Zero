@@ -1,9 +1,37 @@
 # ZERO
-Zen Execution & Runtime Optimization · v0.1.0 · Silicon Characterization
+Zen Execution & Runtime Optimization · v0.2.0 · ZERO Vector
 
 A Windows x64 CPU profiler for choosing worker placement and measuring the arithmetic ceiling of a Zen 2 runtime. The first target is the Ryzen 7 3800X.
 
+## ZERO Vector · 1024 × 1024 FP32 matrix multiplication
+
+Run `.\gemm.ps1` after building. The native engine computes C = A × B with a 6 × 16 AVX2/FMA kernel, a 256-element reduction block and pinned workers. The standard path packs both input matrices on every call. The fixed-B experiment packs B once before timing so repeated calls can reuse it.
+
+### Ryzen 7 3800X · sustained GFLOPS
+
+| Workers | B packing | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Run 6 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Every call | 73.50 | 111.20 | 109.26 | 115.14 | 108.51 | 114.21 |
+| 4 | Every call | 296.75 | 343.95 | 417.81 | 443.95 | 429.44 | 432.14 |
+| 8 | Every call | 300.56 | 643.40 | 493.99 | 787.78 | 611.59 | 782.78 |
+| 16 | Every call | 213.00 | 699.27 | 623.24 | 730.21 | 611.82 | 727.60 |
+| 8 | Once before timing | 636.40 | 451.23 | 394.29 | **850.43** | **848.60** | **842.26** |
+
+The fixed-B path cleared the 800 GFLOPS target in three of six runs. Packing both operands every call peaked at 787.78 GFLOPS. All six runs used the same executable. Performance varied substantially, and the cause remains unresolved. The maximum absolute error was 0.000078127.
+
+The next experiment is to interleave worker configurations and measure packing, synchronization and compute time separately.
+
+### Method
+
+- Each placement gets a warmup and seven timed batches of at least 150 ms each. Worker creation, input generation, reference calculation and validation are outside the timer. Worker synchronization and output writes are included.
+- Sustained GFLOPS equals 2 × 1024³ × completed calls divided by total timed seconds and 10⁹. Padded work earns no extra FLOPs. JSON also includes each batch rate and the median.
+- ZERO compares all 1,048,576 results against an independent FP64 accumulation after warmup and every batch. It rejects nonfinite values and absolute errors above `0.0001 + 0.00001 × abs(reference)`.
+- Four smaller tests cover a single element, an exact tile, uneven dimensions and multiple reduction blocks. The kernel requires AVX2, FMA and OS YMM support. Unsupported machines report `gemm: null`.
+- The benchmark uses deterministic inputs and repeated short batches. Long-running application throughput and power limits need separate measurements.
+
 ## Ryzen 7 3800X results
+
+### v0.1.0 register benchmark
 
 **Eight workers reached 1.078 TFLOPS** in the FP32 fused multiply-add (FMA) benchmark. One worker per physical core beat two per core in all three runs on this machine.
 
@@ -37,7 +65,7 @@ Install Visual Studio 2022 Build Tools with Desktop development with C++ and a W
 
 The test script checks topology, vector correctness when supported, bad arguments (expect one usage line), and a complete benchmark. Repeat the benchmark with `.\run.ps1`. Each run prints a summary and saves a timestamped JSON report in results/. No administrator access, GPU driver or network connection is required to run it.
 
-For direct use, run `build\zero.exe --info`, `--test` or `--bench` (default). JSON goes to stdout, progress to stderr. Only consume JSON on exit code 0. Invalid arguments exit 2. Current scope is one Windows processor group. Close background workloads before comparing results.
+For direct use, run `build\zero.exe --info`, `--test`, `--gemm` or `--bench` (default). JSON goes to stdout, progress to stderr. Only consume JSON on exit code 0. Invalid arguments exit 2. Current scope is one Windows processor group. Close background workloads before comparing results.
 
 ## Reading a report
 
@@ -52,9 +80,3 @@ For direct use, run `build\zero.exe --info`, `--test` or `--bench` (default). JS
 The vector loop has 12 independent 256-bit FMA chains. Each iteration counts 12 × 8 lanes × 2 operations. Workers complete 4 million iterations per trial and check every lane against an exact integer result. The median of five trials includes synchronization and result checks. The AVX2 translation unit is compiled separately so detection can run on older CPUs.
 
 This short register benchmark estimates arithmetic throughput. Matrix multiplication, rendering and sustained clock behavior require separate measurements. Pair timings include synchronization and scheduling. Test cache-local placement against the Windows default on each workload before choosing a policy.
-
-## Next experiment · v0.2.0 ZERO Vector
-
-The target is **800 GFLOPS sustained FP32 matrix multiplication (GEMM)**. This remains unmeasured.
-
-Compare a reference matrix multiply against a blocked AVX2 kernel, checking numerical error and wall time across worker counts. The virtual ISA and software renderer remain future work.

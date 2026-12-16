@@ -1,7 +1,30 @@
 # ZERO
 Zen Execution & Runtime Optimization · v0.1.0 · Silicon Characterization
 
-A Windows x64 CPU profiler for choosing worker placement and measuring the arithmetic ceiling of a Zen 2 runtime. First target: Ryzen 7 3800X.
+A Windows x64 CPU profiler for choosing worker placement and measuring the arithmetic ceiling of a Zen 2 runtime. The first target is the Ryzen 7 3800X.
+
+## Ryzen 7 3800X results
+
+**Eight workers reached 1.078 TFLOPS** in the FP32 fused multiply-add (FMA) benchmark. One worker per physical core beat two per core in all three runs on this machine.
+
+| Worker placement | Run 1 | Run 2 | Run 3 |
+| --- | ---: | ---: | ---: |
+| Single worker | 137.70 | 133.97 | 132.39 |
+| 8 workers · one per physical core | **1,045.16** | **1,077.99** | **1,040.03** |
+| 16 workers · one per logical CPU | 1,023.31 | 989.73 | 990.69 |
+
+Each cell shows the median of five timed trials in GFLOPS. The loop keeps its operands in CPU registers. Sustained matrix multiplication also has to move data through the cache hierarchy.
+
+### How much does core placement matter?
+
+Windows reported two groups of four physical cores, each sharing 16 MiB of L3 cache. ZERO timed a round trip between every pair of physical cores.
+
+| Median round trip | Pairs | Run 1 | Run 2 | Run 3 |
+| --- | ---: | ---: | ---: | ---: |
+| Same L3 group | 12 | 64.00 ns | 64.57 ns | 64.56 ns |
+| Different L3 groups | 16 | 155.81 ns | 156.13 ns | 156.00 ns |
+
+Passing a signal across L3 groups took **about 2.4× as long**. For workloads that exchange data frequently, that makes it worth testing whether keeping cooperating workers in the same group improves end-to-end time.
 
 ## Run from PowerShell
 
@@ -30,6 +53,8 @@ The vector loop has 12 independent 256-bit FMA chains. Each iteration counts 12 
 
 This short register benchmark estimates arithmetic throughput. Matrix multiplication, rendering and sustained clock behavior require separate measurements. Pair timings include synchronization and scheduling. Test cache-local placement against the Windows default on each workload before choosing a policy.
 
-## Next experiment
+## Next experiment · v0.2.0 ZERO Vector
+
+The target is **800 GFLOPS sustained FP32 matrix multiplication (GEMM)**. This remains unmeasured.
 
 Compare a reference matrix multiply against a blocked AVX2 kernel, checking numerical error and wall time across worker counts. The virtual ISA and software renderer remain future work.

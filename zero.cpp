@@ -156,18 +156,20 @@ double throughput(const vector<Mask>& workers) {
     return median(samples);
 }
 
+void schedule_report(const vector<Mask>&,const vector<Mask>&,const vector<Mask>&,const char*,int,char**);
 void gemm_report(const vector<Mask>& physical,const vector<Mask>& logical,bool test);
 
 int main(int argc,char** argv) try {
     string mode=argc==1 ? "--bench" : argv[1];
-    if (argc>2 || (mode!="--info" && mode!="--bench" && mode!="--gemm" && mode!="--test")) {
-        cerr<<"Usage: zero.exe [--info|--test|--bench|--gemm]\n";
+    bool scheduling=mode=="--schedule" || mode=="--stress" || mode=="--tune";
+    if (argc>5 || (!scheduling && (argc>2 || (mode!="--info" && mode!="--bench" && mode!="--gemm" && mode!="--test")))) {
+        cerr<<"Usage: zero.exe [--info|--test|--bench|--gemm|--tune|--schedule|--stress] [adaptive|dedicated|performance|balanced|gaming|1..16] [fixed|repack] [size]\n";
         return 2;
     }
     Hardware h;
     vector<Mask> physical, logical;
     cout<<fixed<<setprecision(2)<<boolalpha;
-    cout<<"{\"version\":\"0.2.0\",\"cpu\":\"";
+    cout<<"{\"version\":\"0.3.0\",\"cpu\":\"";
     for (unsigned char c:h.name) if (c>=32 && c<127 && c!='"' && c!='\\') cout<<char(c);
     cout<<"\",\"avx2\":"<<h.avx2<<",\"fma\":"<<h.fma<<",\"os_ymm\":"<<h.ymm
         <<",\"threads\":"<<popcount(h.allowed)<<",\"core_masks\":[";
@@ -192,6 +194,10 @@ int main(int argc,char** argv) try {
     if (mode=="--gemm" || mode=="--test") {
         if (h.ready()) gemm_report(physical,logical,mode=="--test");
         else cout<<",\"gemm\":null";
+    }
+    if (scheduling || mode=="--test") {
+        if (h.ready()) schedule_report(physical,logical,h.l3,h.name,argc,argv);
+        else if(scheduling) throw runtime_error("Scheduler requires AVX2, FMA and YMM");
     }
     if (mode=="--bench") {
         cerr<<"Timing physical core pairs...\n";

@@ -20,18 +20,18 @@ namespace {
 using Mask = DWORD_PTR;
 using Clock = chrono::steady_clock;
 constexpr int MR=6, NR=16, KC=256, MC=132;
-struct alignas(64) Panel { float x[NR]; };
+
 
 // Packed B is shared. The innermost loop reuses each A broadcast twice.
-void tile(const float* a,const Panel* b,int depth,float* c,int stride,bool add) {
+void tile(const float* a,const float* b,int depth,float* c,int stride,bool add) {
     __m256 lo[MR],hi[MR];
     for (int i=0;i<MR;i++) {
         lo[i]=add ? _mm256_loadu_ps(c+i*stride) : _mm256_setzero_ps();
         hi[i]=add ? _mm256_loadu_ps(c+i*stride+8) : _mm256_setzero_ps();
     }
     for (int k=0;k<depth;k++,a+=MR) {
-        auto x=_mm256_load_ps(b[k].x);
-        auto y=_mm256_load_ps(b[k].x+8);
+        auto x=_mm256_loadu_ps((b+k*16));
+        auto y=_mm256_loadu_ps((b+k*16)+8);
 #define ROW(i) { auto v=_mm256_broadcast_ss(a+i); \
     lo[i]=_mm256_fmadd_ps(v,x,lo[i]); hi[i]=_mm256_fmadd_ps(v,y,hi[i]); }
         ROW(0) ROW(1) ROW(2) ROW(3) ROW(4) ROW(5)
@@ -46,11 +46,11 @@ void tile(const float* a,const Panel* b,int depth,float* c,int stride,bool add) 
 struct Problem {
     int m,n,k,ld,rows;
     vector<float> a,b,c;
-    vector<Panel> packed;
+    vector<float> packed;
     vector<double> ref;
     double reference_ms;
     Problem(int M,int N,int K):m(M),n(N),k(K),ld((n+NR-1)/NR*NR),rows((m+MR-1)/MR),
-        a(rows*MR*k),b(k*ld),c(rows*MR*ld),packed(ld/NR*k),ref(m*n) {
+        a(rows*MR*k),b(k*ld),c(rows*MR*ld),packed(ld*k),ref(m*n) {
         mt19937 rng(3800);
         auto value=[&] { return float(int(rng()%20001)-10000)/10000.f; };
         for (int i=0;i<m*k;i++) a[i]=value();
@@ -66,7 +66,7 @@ struct Problem {
         for (int p0=k*id/count;p0<k*(id+1)/count;p0+=16)
             for (int j=0;j<ld/NR;j++)
                 for (int p=p0;p<min(p0+16,k*(id+1)/count);p++)
-                    copy_n(&b[p*ld+j*NR],NR,packed[j*k+p].x);
+                    copy_n(&b[p*ld+j*NR],NR,&packed[(j*k+p)*NR]);
     }
     void multiply(int id,int count) {
         alignas(64) float buf[MC*KC];
@@ -79,7 +79,7 @@ struct Problem {
                     for (int i=0;i<MR;i++)
                         buf[(t*depth+q)*MR+i]=a[((r+t)*MR+i)*k+p+q];
                 for (int j=0;j<ld/NR;j++) for (int t=0;t<limit;t++)
-                    tile(buf+t*depth*MR,&packed[j*k+p],depth,
+                    tile(buf+t*depth*MR,&packed[(j*k+p)*NR],depth,
                          &c[(r+t)*MR*ld+j*NR],ld,p!=0);
             }
         }
@@ -100,7 +100,7 @@ void measure(Problem& x,const vector<Mask>& masks,bool reuse) {
     int count=int(masks.size());
     // A fixed right operand can be packed once, e.g. for inference weights.
     fill(x.c.begin(),x.c.end(),NAN);
-    fill(x.packed.begin(),x.packed.end(),Panel{});
+    fill(x.packed.begin(),x.packed.end(),0.f);
     if (reuse) x.pack(0,1);
     barrier<> gate(count+1), ready(count);
     atomic<bool> ok=true,stop=false,launch=false;
@@ -191,3 +191,5 @@ void gemm_report(const vector<Mask>& physical,const vector<Mask>& logical,bool t
     bench(physical,true);
     cout<<"]}";
 }
+
+#include "orchestrator.h"

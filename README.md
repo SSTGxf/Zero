@@ -1,9 +1,62 @@
 # ZERO
-Zen Execution & Runtime Optimization · v0.2.0 · ZERO Vector
+Zen Execution & Runtime Optimization · v0.3.0 · Orchestrator
 
-A Windows x64 CPU profiler for choosing worker placement and measuring the arithmetic ceiling of a Zen 2 runtime. The first target is the Ryzen 7 3800X.
+A Windows x64 CPU profiler and experimental FP32 matrix engine for Zen 2. Orchestrator tests alternative ways to divide a matrix multiply among cores and checks each result against FP64. The first target is the Ryzen 7 3800X.
 
-## ZERO Vector · 1024 × 1024 FP32 matrix multiplication
+## Getting started
+
+Install Visual Studio 2022 Build Tools with Desktop development with C++ and a Windows SDK. In PowerShell at the repository root, run
+
+```powershell
+.\build.cmd
+.\test.ps1
+.\schedule.ps1 -Action tune -Profile adaptive -Packing repack -Size 1024
+.\schedule.ps1 -Action schedule -Packing repack
+.\schedule.ps1 -Action stress -Packing fixed
+```
+
+The first command builds a native executable. Tests include 96 scheduler cases across six kernels, shape boundaries, changing A, two synchronization methods and both packing modes. They also exercise the original profiler, FP64 validation, plan reload and invalid arguments. The scheduler needs AVX2, FMA and OS YMM support.
+
+### Ryzen 7 3800X · 60-second results
+
+| 1024 × 1024 FP32 | Timed seconds | Calls | GFLOPS | Batch variation | Target GFLOPS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Repack B every call | 60.08 | 21,977 | 785.55 | 4.56% | 850 |
+| Reuse packed B | 60.09 | 22,966 | 820.78 | 6.66% | 900 |
+
+The repacking run met the under-5% variation goal. Both throughput targets remain open. The largest absolute error observed across checked outputs in each run was 0.000078127. All 1,048,576 elements are checked after warmup and each batch, outside timed work.
+
+Both runs used eight physical cores with 6 × 16 tiles and a reduction block of 256. The faster-looking candidates lost their head-to-head confirmation tests. Orchestrator retained the baseline. The results provide a starting point for later versions. No scheduler speedup has been established.
+
+### Controls
+
+| Option | Behavior |
+| --- | --- |
+| `-Action tune` | Search again and save the accepted plan under results/. |
+| `-Action schedule` | Load a matching plan or tune on a miss. Recheck it against the profile baseline. Time seven batches of at least 200 ms. |
+| `-Action stress` | Same selection, then at least 60 timed seconds in batches of at least one second. |
+| `-Profile adaptive` | Search one through sixteen workers, capped by available logical processors. |
+| `-Profile gaming`, `balanced`, `performance`, `dedicated` | Use up to 2, 4, 6 or all available physical cores respectively, with a 16-worker limit. |
+| `-Profile 1` through `16` | Pin exactly this many workers, physical cores first, then SMT siblings. |
+| `-Packing repack` or `fixed` | Include B packing on every call or reuse B packed before timing. Both include A packing. |
+| `-Size 16` through `2048` | Square matrix dimension. Default 1024. |
+| `-Sensors` | Try Windows performance counters and an existing LibreHardwareMonitor WMI provider. Optional samples span the entire invocation. No driver is installed. |
+
+Profiles affect ZERO workers only. Windows can schedule other work on those CPUs. Adaptation happens between runs. The selected placement stays fixed during measurement.
+
+### How selection works
+
+The search varies worker count and L3 placement, then tile shape, reduction depth, prefetch distance, stealing, per-L3 copies of B and barrier versus spin dispatch. It uses the median of three short trials per candidate in each stage. This staged search can miss combinations. An alternative must beat the baseline by at least 1% across three alternating comparison pairs. A rejected plan falls back to the baseline. A plan is specific to CPU name, available masks, L3 topology, size, profile, packing and tuning revision.
+
+Each measured pool keeps threads alive across matrix calls. Workers with stealing enabled drain their own queue first, then try peers sharing L3, then other groups. Replicated B uses distinct aligned buffers per group. Windows controls actual cache residency. Tile choices are 4 × 16, 4 × 24, 6 × 16, 8 × 8, 12 × 8 and 16 × 4. The math helpers in [math_ops.h](math_ops.h) cover matrix-vector products, transforms, dot and cross products, normalization, transpose, bounds, FP16 conversion on F16C and signed INT8 dot products.
+
+### Reading scheduler telemetry
+
+JSON reports include timed throughput, calls, population coefficient of variation, maximum absolute error, candidate scores on tuning runs and lane timings. `pack_ms` measures B packing overhead. `compute_ms` includes A packing. `dispatch_wait_ms` is residual wall time including dispatch, idle time and descheduling. `pack_sync_ms` measures the wait after B packing. A single-threaded 64 MiB copy probe counts read and write traffic together.
+
+A possible interference flag means estimated outside CPU use exceeded 10 percentage points or batch variation exceeded 5%. It cannot identify a cause. Sensor availability depends on local providers. The test machine exposed no optional readings. The executable accepts `--tune`, `--schedule` and `--stress` followed by profile, packing and dimension, in that order. JSON goes to stdout. Check the exit code before parsing.
+
+## v0.2.0 baseline · ZERO Vector · 1024 × 1024 FP32 matrix multiplication
 
 Run `.\gemm.ps1` after building. The native engine computes C = A × B with a 6 × 16 AVX2/FMA kernel, a 256-element reduction block and pinned workers. The standard path packs both input matrices on every call. The fixed-B experiment packs B once before timing so repeated calls can reuse it.
 
@@ -19,7 +72,7 @@ Run `.\gemm.ps1` after building. The native engine computes C = A × B with a 6 
 
 The fixed-B path cleared the 800 GFLOPS target in three of six runs. Packing both operands every call peaked at 787.78 GFLOPS. All six runs used the same executable. Performance varied substantially, and the cause remains unresolved. The maximum absolute error was 0.000078127.
 
-The next experiment is to interleave worker configurations and measure packing, synchronization and compute time separately.
+Orchestrator now records per-worker timing and compares configurations in alternating order.
 
 ### Method
 
@@ -27,7 +80,7 @@ The next experiment is to interleave worker configurations and measure packing, 
 - Sustained GFLOPS equals 2 × 1024³ × completed calls divided by total timed seconds and 10⁹. Padded work earns no extra FLOPs. JSON also includes each batch rate and the median.
 - ZERO compares all 1,048,576 results against an independent FP64 accumulation after warmup and every batch. It rejects nonfinite values and absolute errors above `0.0001 + 0.00001 × abs(reference)`.
 - Four smaller tests cover a single element, an exact tile, uneven dimensions and multiple reduction blocks. The kernel requires AVX2, FMA and OS YMM support. Unsupported machines report `gemm: null`.
-- The benchmark uses deterministic inputs and repeated short batches. Long-running application throughput and power limits need separate measurements.
+- This original benchmark uses deterministic inputs and short batches. Use the scheduler stress mode for longer measurements.
 
 ## Ryzen 7 3800X results
 

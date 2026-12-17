@@ -4,9 +4,55 @@
 
 ZERO RT is a standalone Windows x64 software ray tracer. The CPU builds and traverses the geometry, tests visibility, shades materials and writes pixels. Windows GDI presents the image. The scene is procedural and static. There is no game hook, GPU ray-tracing API or external asset dependency.
 
+## GeForce GTX 570 · DirectCompute
+
+Select Fermi explicitly on a multi-GPU system. The build uses Direct3D 11 feature level 11.0 and the Windows SDK shader compiler. It needs no CUDA toolkit. The Fermi path accepts the hardware GTX 570 (PCI 10DE:1081) and fails if unavailable. It never silently switches to the Radeon or a software adapter.
+
+```powershell
+.\rt_gpu_build.cmd
+.\rt_gpu_test.ps1 -Fermi -CheckOnly
+.\rt_gpu_test.ps1 -Fermi
+.\rt_gpu_test.ps1 -Fermi -Fast
+.\rt_fermi_compare.ps1
+```
+
+The first benchmark uses the same original shader as the Radeon test below. The optional grouped shader uses 8 × 16 threads instead of 8 × 8. Lanes advance through internal nodes to a leaf or the end of traversal before entering the triangle loop. The change targets divergent work within a warp. It changes no geometry, ray counts or shading settings.
+
+### Ryzen 7 3800X vs GTX 570
+
+| Shaded scene | CPU (original run) | GTX 570 original | CPU (grouped run) | GTX 570 grouped |
+| --- | ---: | ---: | ---: | ---: |
+| 7,550 triangles, 360p | 184.63 | 331.54 | 188.44 | 378.71 |
+| 7,550 triangles, 720p | 48.71 | 82.53 | 48.62 | 81.06 |
+| 1 million triangles, 360p | 133.34 | 86.74 | 132.32 | 84.91 |
+| 1 million triangles, 720p | 38.32 | 39.84 | 38.48 | 60.43 |
+
+Each run alternates the CPU and GPU over three trials of at least 1.25 seconds and ten frames. Rates are medians. The original and grouped tests are separate invocations. Use the paired test to isolate shader changes. The results directory contains JSON and the latest million-triangle renders in `gtx570-million.bmp` and `3800x-million.bmp`.
+
+### Original vs grouped shader
+
+The paired test uses the same uploaded buffers for both shaders. Each pair reverses the preceding order. Each sample runs at least 0.5 seconds and ten frames after warming up. ZERO checks the raw GPU output hash including packed ray counts after every sample. All 12 configurations passed. At 720p with one million triangles, 36 shaded pixels differed from the CPU by more than three levels on any channel, and every shadow decision matched.
+
+| Triangles | Width | Pass | Original FPS | Grouped FPS | Median paired change | Wins |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 7,550 | 640 | primary | 667.40 | 707.70 | +6.01% | 5/5 |
+| 7,550 | 640 | shadow | 718.70 | 780.92 | +8.73% | 5/5 |
+| 7,550 | 640 | shaded | 331.29 | 378.90 | +14.30% | 5/5 |
+| 7,550 | 1280 | primary | 106.49 | 99.88 | +14.13% | 3/5 |
+| 7,550 | 1280 | shadow | 133.93 | 89.93 | -14.53% | 1/5 |
+| 7,550 | 1280 | shaded | 85.98 | 82.58 | -12.61% | 1/5 |
+| 1,000,000 | 640 | primary | 92.52 | 368.61 | +299.69% | 5/5 |
+| 1,000,000 | 640 | shadow | 392.64 | 599.28 | +52.63% | 5/5 |
+| 1,000,000 | 640 | shaded | 83.64 | 87.97 | +12.70% | 4/5 |
+| 1,000,000 | 1280 | primary | 64.99 | 77.36 | +17.60% | 4/5 |
+| 1,000,000 | 1280 | shadow | 79.93 | 82.92 | +4.52% | 4/5 |
+| 1,000,000 | 1280 | shaded | 41.56 | 61.54 | +48.43% | 5/5 |
+
+Rates are offscreen medians. The percentage is the median of the five individual changes. Some samples varied sharply. The grouped shader remains opt-in because the smaller 720p scene regressed in both shadows and shaded rendering. Neither shader benchmark includes presentation, scene upload or pixel readback. The million-triangle scene subdivides the same static surfaces and does not model a dynamic game.
+
 ## RX 5700 XT · DirectCompute comparison
 
-The optional Windows build runs the same courtyard on the Ryzen CPU and a physical AMD Radeon RX 5700 XT. It requires the Windows SDK shader compiler (fxc) and the same CPU requirements as ZERO RT. The dedicated executable refuses software adapters and other GPUs. No graphics driver settings change.
+The optional Windows build runs the same courtyard on the Ryzen CPU and a physical AMD Radeon RX 5700 XT. It requires the Windows SDK shader compiler (fxc) and the same CPU requirements as ZERO RT. The default Radeon mode refuses software adapters and other GPUs. No graphics driver settings change.
 
 ```powershell
 .\rt_gpu_build.cmd

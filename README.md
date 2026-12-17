@@ -11,6 +11,8 @@ Build the standalone Windows viewer with `.\rt_build.cmd` and run `.\build\zero-
 
 The [RX 5700 XT comparison](RT.md#rx-5700-xt--directcompute-comparison) adds a DirectCompute benchmark alongside the CPU renderer. At 720p with one million subdivided triangles, the shaded test measured 379.84 FPS on the GPU and 36.65 FPS on the Ryzen 7 3800X, offscreen.
 
+The [GTX 570 comparison](RT.md#geforce-gtx-570--directcompute) includes the original DirectCompute shader and an optional grouped variant. Run `.\rt_gpu_test.ps1 -Fermi -Fast` after the GPU build to compare Fermi against the CPU.
+
 ## Getting started
 
 Install Visual Studio 2022 Build Tools with Desktop development with C++ and a Windows SDK. In PowerShell at the repository root, run

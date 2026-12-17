@@ -296,7 +296,10 @@ int rt_run(int argc,char** argv) {
     using namespace rt;
     std::string mode=argc>1?argv[1]:"--view";
 #ifdef ZERO_GPU
-    if(argc==2 && (mode=="--gpu" || mode=="--gpu-check")) return gpu_test(mode=="--gpu-check");
+    if(argc==2 && (mode=="--gpu" || mode=="--gpu-check")) return gpu_test(mode=="--gpu-check",false);
+    if(argc==2 && mode=="--fermi-pairs") return gpu_test(false,true,false,true);
+    if(argc==2 && (mode=="--fermi-fast" || mode=="--fermi-fast-check")) return gpu_test(mode=="--fermi-fast-check",true,true);
+    if(argc==2 && (mode=="--fermi" || mode=="--fermi-check")) return gpu_test(mode=="--fermi-check",true);
 #endif
     if(argc>2 || (mode!="--million" && mode!="--hd-smt" && mode!="--hd" && mode!="--bench-hd" && mode!="--view" && mode!="--test" && mode!="--bench" && mode!="--render" && mode!="--smoke")) {
         std::cerr<<"zero-rt.exe [--test|--million|--bench|--bench-hd|--render|--view|--hd|--hd-smt|--smoke]\n";return 2;

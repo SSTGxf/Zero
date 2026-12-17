@@ -24,6 +24,19 @@ uint traceRay(float3 origin,float3 dir,bool shadow,out float closest) {
     uint i=0;
     // A miss jumps past the whole subtree. Leaves encode first index and count.
     [loop] while(i<endNode) {
+#if GROUP_LEAVES
+        // Reconverge lanes at a leaf before testing triangles.
+        uint leaf=0;
+        [loop] while(i<endNode && leaf==0) {
+            Node box=nodes[i];
+            float3 a=(box.lo-origin)*inverse,b=(box.hi-origin)*inverse;
+            float3 l=min(a,b),h=max(a,b);
+            bool hit=max(max(l.x,l.y),max(l.z,0))<=min(min(h.x,h.y),min(h.z,closest));
+            leaf=hit?box.leaf:0;
+            i=hit?i+1:box.skip;
+        }
+        if(!leaf) break;
+#else
         Node box=nodes[i];
         float3 a=(box.lo-origin)*inverse,b=(box.hi-origin)*inverse;
         float3 l=min(a,b),h=max(a,b);
@@ -33,8 +46,10 @@ uint traceRay(float3 origin,float3 dir,bool shadow,out float closest) {
         }
         i++;
         if(!box.leaf) continue;
-        uint first=box.leaf>>4;
-        uint end=first+(box.leaf&15);
+        uint leaf=box.leaf;
+#endif
+        uint first=leaf>>4;
+        uint end=first+(leaf&15);
         [loop] for(uint j=first;j<end;j++) {
             Face face=faces[j];
             float3 p=cross(dir,face.f);
@@ -61,7 +76,10 @@ float3 sky(float3 d) {
     }
     return lerp(float3(1.50,1.30,1.02),float3(.04,.30,.67),saturate(1-exp(-5*max(0,d.y))));
 }
-[numthreads(8,8,1)]
+#ifndef GROUP_Y
+#define GROUP_Y 8
+#endif
+[numthreads(8,GROUP_Y,1)]
 void main(uint3 tid:SV_DispatchThreadID) {
     if(tid.x>=width || tid.y>=height) return;
     uint index=tid.y*width+tid.x;

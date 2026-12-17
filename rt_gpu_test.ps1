@@ -1,14 +1,22 @@
-param([switch]$CheckOnly)
+param([switch]$CheckOnly,[switch]$Fermi,[switch]$Fast)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
     $exe = '.\build\zero-gpu.exe'
     if (!(Test-Path $exe)) { throw 'Build with .\rt_gpu_build.cmd first.' }
-    $mode = if ($CheckOnly) { '--gpu-check' } else { '--gpu' }
+    $mode = if ($Fermi) { '--fermi' } else { '--gpu' }
+    $model = if ($Fermi) { 'NVIDIA GeForce GTX 570' } else { 'AMD Radeon RX 5700 XT' }
+    $prefix = if ($Fermi) { 'gtx570' } else { 'radeon' }
+    if ($Fast) {
+        if (!$Fermi) { throw 'Use -Fast with -Fermi' }
+        $mode += '-fast'
+        $prefix += '-fast'
+    }
+    if ($CheckOnly) { $mode += '-check' }
     $raw = & $exe $mode
     if ($LASTEXITCODE -ne 0) { throw "GPU test exited with $LASTEXITCODE" }
     $result = $raw | ConvertFrom-Json
-    if ($result.runs.Count -ne 12 -or $result.gpu -ne 'AMD Radeon RX 5700 XT') {
+    if ($result.runs.Count -ne 12 -or $result.gpu -ne $model) {
         throw 'Incomplete benchmark or wrong adapter'
     }
     $rows = foreach ($r in $result.runs) {
@@ -31,7 +39,7 @@ try {
         }
         [pscustomobject]$row
     }
-    $file = "results\radeon-$(Get-Date -Format yyyyMMdd-HHmmss-fff).json"
+    $file = "results\$prefix-$(Get-Date -Format yyyyMMdd-HHmmss-fff).json"
     $raw | Set-Content -Encoding utf8 $file
     "$($result.gpu) vs $($result.cpu_workers) CPU workers"
     $rows | Format-Table

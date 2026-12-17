@@ -2,6 +2,7 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 #include "build/rt_shader.h"
+#include "build/fermi_shader.h"
 #pragma comment(lib,"d3d11.lib")
 #pragma comment(lib,"dxgi.lib")
 
@@ -27,9 +28,11 @@ struct DirectCompute {
     ComPtr<ID3D11UnorderedAccessView> uav;
     ComPtr<ID3D11ShaderResourceView> hierarchy,geometry;
     ComPtr<ID3D11Query> event;
+    unsigned groupY=8;
+    ComPtr<ID3D11ComputeShader> grouped;
     unsigned nodeCount=0,w=0,h=0;
     DXGI_ADAPTER_DESC1 desc{};
-    DirectCompute() {
+    explicit DirectCompute(bool fermi) {
         ComPtr<IDXGIFactory1> factory;
         dx(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),"DXGI");
         for(UINT i=0;;i++) {
@@ -38,15 +41,18 @@ struct DirectCompute {
             if(hr==DXGI_ERROR_NOT_FOUND) break;
             dx(hr,"Enumerate");
             dx(adapter->GetDesc1(&desc),"Adapter description");
-            if((desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE) || desc.VendorId!=0x1002 ||
-                !wcsstr(desc.Description,L"5700 XT")) continue;
+            if(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+            if(fermi) {
+                if(desc.VendorId!=0x10de || desc.DeviceId!=0x1081 || !wcsstr(desc.Description,L"GTX 570")) continue;
+            } else if(desc.VendorId!=0x1002 || !wcsstr(desc.Description,L"5700 XT")) continue;
             D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
             dx(D3D11CreateDevice(adapter.Get(),D3D_DRIVER_TYPE_UNKNOWN,nullptr,0,&level,1,
-                D3D11_SDK_VERSION,&device,nullptr,&ctx),"RX 5700 XT");
+                D3D11_SDK_VERSION,&device,nullptr,&ctx),"Create D3D11 device");
             break;
         }
-        if(!device) throw std::runtime_error("Hardware RX 5700 XT unavailable");
+        if(!device) throw std::runtime_error(fermi?"Hardware GTX 570 unavailable":"Hardware RX 5700 XT unavailable");
         dx(device->CreateComputeShader(zero_shader,sizeof(zero_shader),nullptr,&shader),"Compute shader");
+        if(fermi) dx(device->CreateComputeShader(fermi_shader,sizeof(fermi_shader),nullptr,&grouped),"Fermi shader");
         ctx->CSSetShader(shader.Get(),nullptr,0);
         D3D11_QUERY_DESC q{D3D11_QUERY_EVENT,0};
         dx(device->CreateQuery(&q,&event),"Fence");
@@ -125,7 +131,12 @@ struct DirectCompute {
         b.Usage=D3D11_USAGE_STAGING;b.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         dx(device->CreateBuffer(&b,nullptr,staging.ReleaseAndGetAddressOf()),"Readback");
     }
-    void render() {ctx->Dispatch((w+7)/8,(h+7)/8,1);finish();}
+    void select(bool fast) {
+        if(fast && !grouped) throw std::runtime_error("Fermi shader unavailable");
+        groupY=fast?16:8;
+        ctx->CSSetShader(fast?grouped.Get():shader.Get(),nullptr,0);
+    }
+    void render() {ctx->Dispatch((w+7)/8,(h+groupY-1)/groupY,1);finish();}
     void read(Frame& f) {
         ctx->CopyResource(staging.Get(),output.Get());
         D3D11_MAPPED_SUBRESOURCE map{};
@@ -180,15 +191,41 @@ void timed(F run,uint64_t rays) {
     std::cout<<"{\"frames\":"<<times.size()<<",\"seconds\":"<<seconds<<",\"fps\":"<<fps
         <<",\"p95_ms\":"<<times[(95*times.size()-1)/100]<<",\"mrays_s\":"<<fps*double(rays)/1e6<<"}";
 }
-int gpu_test(bool checkOnly) {
-    DirectCompute gpu;
+// Both shaders use the same scene buffers, camera, output and completion fence.
+void fermi_pairs(DirectCompute& gpu,Frame& output,uint64_t expected) {
+    std::cout<<",\"pairs\":[";
+    for(int round=0;round<5;round++) {
+        std::cout<<(round?",{":"{");
+        for(int j=0;j<2;j++) {
+            bool fast=(round+j)%2!=0;
+            gpu.select(fast);
+            gpu.render();
+            auto start=Clock::now();
+            int frames=0;
+            do {gpu.render();frames++;} while(elapsed(start)<.5 || frames<10);
+            double sec=elapsed(start);
+            gpu.read(output);
+            if(output.hash()!=expected) throw std::runtime_error("Fermi shader output changed");
+            if(j) std::cout<<",";
+            std::cout<<(fast?"\"grouped\":":"\"original\":")<<frames/sec;
+        }
+        std::cout<<"}";
+    }
+    std::cout<<"]";
+    gpu.select(false);
+}
+int gpu_test(bool checkOnly,bool fermi,bool optimized=false,bool pairs=false) {
+    DirectCompute gpu(fermi);
+    gpu.select(optimized);
+    const char* model=fermi?"NVIDIA GeForce GTX 570":"AMD Radeon RX 5700 XT";
+    std::cerr<<model<<" / PCI "<<std::hex<<gpu.desc.VendorId<<":"<<gpu.desc.DeviceId<<std::dec<<"\n";
     World base,dense;
     courtyard(base);
     double generation=0,build=0;
     make_dense(base,dense,generation,build);
     auto cores=placement(true);
-    std::cout<<std::fixed<<std::setprecision(6)<<"{\"gpu\":\"AMD Radeon RX 5700 XT\",\"device_id\":"<<gpu.desc.DeviceId
-        <<",\"vram_bytes\":"<<gpu.desc.DedicatedVideoMemory<<",\"cpu_workers\":"<<cores.size()
+    std::cout<<std::fixed<<std::setprecision(6)<<"{\"gpu\":\""<<model<<"\",\"device_id\":"<<gpu.desc.DeviceId
+        <<",\"optimized\":"<<(optimized?"true":"false")<<",\"vram_bytes\":"<<gpu.desc.DedicatedVideoMemory<<",\"cpu_workers\":"<<cores.size()
         <<",\"dense_build_s\":"<<build<<",\"runs\":[";
     bool comma=false;
     CreateDirectoryW(L"results",nullptr);
@@ -205,9 +242,10 @@ int gpu_test(bool checkOnly) {
                 Counts c=cpu.render({},pass);
                 gpu.setup(gpuFrame,pass);
                 gpu.render();gpu.read(gpuFrame);
+                uint64_t rawHash=gpuFrame.hash();
                 auto match=compare(referenceFrame,gpuFrame,pass,c);
                 if(pass==Pass::image && width==1280 && world==&dense) {
-                    gpuFrame.save("results/5700xt-million.bmp");
+                    gpuFrame.save(fermi?"results/gtx570-million.bmp":"results/5700xt-million.bmp");
                     referenceFrame.save("results/3800x-million.bmp");
                 }
                 if(comma) std::cout<<",";
@@ -215,7 +253,8 @@ int gpu_test(bool checkOnly) {
                 std::cout<<"{\"triangles\":"<<world->tris.size()<<",\"scene_upload_s\":"<<upload
                     <<",\"width\":"<<width<<",\"pass\":\""<<name<<"\",\"outliers\":"<<match.bad
                     <<",\"mae\":"<<match.mae<<",\"cpu_rays\":"<<c.total()<<",\"gpu_rays\":"<<match.rays;
-                if(!checkOnly) {
+                if(pairs) fermi_pairs(gpu,gpuFrame,rawHash);
+                else if(!checkOnly) {
                     std::cout<<",\"trials\":[";
                     auto cpuHash=referenceFrame.hash();
                     auto gpuHash=gpuFrame.hash();

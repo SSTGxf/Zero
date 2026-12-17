@@ -9,6 +9,8 @@ A Windows x64 CPU profiler and experimental FP32 matrix engine for Zen 2. Orches
 
 Build the standalone Windows viewer with `.\rt_build.cmd` and run `.\build\zero-rt.exe --hd-smt`. The Ryzen 7 3800X rendered the 720p courtyard at **44.46 FPS offscreen** using 16 workers, hard shadows and one reflection bounce. See [controls, tests and timing details](RT.md).
 
+The [RX 5700 XT comparison](RT.md#rx-5700-xt--directcompute-comparison) adds a DirectCompute benchmark alongside the CPU renderer. At 720p with one million subdivided triangles, the shaded test measured 379.84 FPS on the GPU and 36.65 FPS on the Ryzen 7 3800X, offscreen.
+
 ## Getting started
 
 Install Visual Studio 2022 Build Tools with Desktop development with C++ and a Windows SDK. In PowerShell at the repository root, run

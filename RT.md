@@ -4,6 +4,47 @@
 
 ZERO RT is a standalone Windows x64 software ray tracer. The CPU builds and traverses the geometry, tests visibility, shades materials and writes pixels. Windows GDI presents the image. The scene is procedural and static. There is no game hook, GPU ray-tracing API or external asset dependency.
 
+## RX 5700 XT · DirectCompute comparison
+
+The optional Windows build runs the same courtyard on the Ryzen CPU and a physical AMD Radeon RX 5700 XT. It requires the Windows SDK shader compiler (fxc) and the same CPU requirements as ZERO RT. The dedicated executable refuses software adapters and other GPUs. No graphics driver settings change.
+
+```powershell
+.\rt_gpu_build.cmd
+.\rt_gpu_test.ps1 -CheckOnly
+.\rt_gpu_test.ps1
+```
+
+The last command runs both scenes at 640 × 360 and 1280 × 720. It saves a timestamped JSON report plus full-resolution CPU and GPU comparison BMPs under results/. The native equivalents are `build\zero-gpu.exe --gpu-check` and `build\zero-gpu.exe --gpu`. Use `build\zero-rt.exe --million` for the CPU-only scaling test.
+
+### Ryzen 7 3800X (16 threads) vs RX 5700 XT
+
+Each value below is the median of three trials of at least 1.25 seconds and 10 completed frames each. The CPU and GPU take turns, reversing order in the middle trial. All numbers are offscreen. A primary or shadow pass is an isolated ray test, not a fully rendered frame.
+
+| Triangles | Resolution | Pass | CPU FPS | GPU FPS | GPU / CPU |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 7,550 | 640 × 360 | primary | 293.45 | 3203.39 | 10.92× |
+| 7,550 | 640 × 360 | shadow | 327.40 | 4281.83 | 13.08× |
+| 7,550 | 640 × 360 | shaded | 168.77 | 1778.99 | 10.54× |
+| 7,550 | 1280 × 720 | primary | 92.35 | 1772.59 | 19.19× |
+| 7,550 | 1280 × 720 | shadow | 89.01 | 1971.38 | 22.15× |
+| 7,550 | 1280 × 720 | shaded | 43.91 | 923.11 | 21.02× |
+| 1,000,000 | 640 × 360 | primary | 226.12 | 1459.57 | 6.45× |
+| 1,000,000 | 640 × 360 | shadow | 294.79 | 2176.64 | 7.38× |
+| 1,000,000 | 640 × 360 | shaded | 95.04 | 859.14 | 9.04× |
+| 1,000,000 | 1280 × 720 | primary | 72.67 | 578.95 | 7.97× |
+| 1,000,000 | 1280 × 720 | shadow | 88.79 | 1111.10 | 12.51× |
+| 1,000,000 | 1280 × 720 | shaded | 36.65 | 379.84 | 10.36× |
+
+The million-triangle case splits the original surfaces into equal-area pieces within each face. This increases geometry density while leaving scene complexity and materials largely unchanged. It does not simulate a dynamic million-triangle game.
+
+The two devices share the camera, triangle data, surface-area BVH build, lighting, shadows, water and one reflection bounce. The CPU traverses the eight-wide BVH. The Direct3D 11 compute shader traverses the binary tree using subtree skip indices. No DXR, rasterization or upscaling is used. Timings include dispatch and completion on each frame (D3D11 event query and flush on GPU). They exclude initialization, BVH construction, scene conversion and upload, readback, validation, and presentation. The GPU output stays in VRAM while timed. A CPU/GPU split would need a separate test including transfers.
+
+### Validation
+
+Before timing, every pixel is checked. Primary depth tolerance is 0.0005 × max(1, reference depth). Shadow tests compare exact visibility. Shaded outliers exceed three 8-bit levels on any channel. At most 0.1% outliers, 0.15 average absolute channel error and 0.1% ray-count deviation are allowed. The result hash for each device must remain stable across rounds.
+
+In the million-triangle 720p test there were nine depth outliers, zero differing shadow decisions and 32 shaded outliers among 921,600 pixels. Mean absolute channel error was 0.001528 levels. CPU and GPU traced 1,491,629 and 1,491,630 rays per shaded frame respectively. Different floating-point decisions near triangle boundaries can affect secondary rays.
+
 ## Build and run
 
 Use Visual Studio 2022 C++ x64 Build Tools with the Windows SDK. The executable checks AVX2, FMA and OS support for YMM registers before entering the vector code. One Windows processor group is supported.

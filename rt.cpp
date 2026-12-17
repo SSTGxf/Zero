@@ -287,14 +287,23 @@ void viewer(const World& world,const std::vector<Mask>& cores,bool smoke,bool hd
 }
 }
 
+#include "rt_scale.h"
+#ifdef ZERO_GPU
+#include "rt_gpu.h"
+#endif
+
 int rt_run(int argc,char** argv) {
     using namespace rt;
     std::string mode=argc>1?argv[1]:"--view";
-    if(argc>2 || (mode!="--hd-smt" && mode!="--hd" && mode!="--bench-hd" && mode!="--view" && mode!="--test" && mode!="--bench" && mode!="--render" && mode!="--smoke")) {
-        std::cerr<<"zero-rt.exe [--test|--bench|--bench-hd|--render|--view|--hd|--hd-smt|--smoke]\n";return 2;
+#ifdef ZERO_GPU
+    if(argc==2 && (mode=="--gpu" || mode=="--gpu-check")) return gpu_test(mode=="--gpu-check");
+#endif
+    if(argc>2 || (mode!="--million" && mode!="--hd-smt" && mode!="--hd" && mode!="--bench-hd" && mode!="--view" && mode!="--test" && mode!="--bench" && mode!="--render" && mode!="--smoke")) {
+        std::cerr<<"zero-rt.exe [--test|--million|--bench|--bench-hd|--render|--view|--hd|--hd-smt|--smoke]\n";return 2;
     }
     World w;
     courtyard(w);
+    if(mode=="--million") {scale_test(w);return 0;}
     auto cores=placement(mode=="--bench" || mode=="--bench-hd" || mode=="--hd-smt");
     if(mode=="--test") {
         validate(w);

@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('schedule','tune','stress')][string]$Action='schedule',
+    [ValidateSet('schedule','tune','stress','compare')][string]$Action='schedule',
     [ValidatePattern('^(adaptive|dedicated|performance|balanced|gaming|[1-9]|1[0-6])$')][string]$Profile='adaptive',
     [ValidateSet('fixed','repack')][string]$Packing='repack',
     [ValidateRange(16,2048)][int]$Size=1024,
@@ -47,7 +47,12 @@ $proc.WaitForExit()
 if ($proc.ExitCode -ne 0) { throw (Get-Content "$file.log" -Raw) }
 $r = Get-Content "$file.partial" -Raw | ConvertFrom-Json
 $s = $r.scheduler
-if (!$s -or $s.size -ne $Size -or $s.gflops -le 0 -or
+if ($Action -eq 'compare') {
+    if ($s.pairs_gflops.Count -ne 9 -or !$s.challenger.panel -or $s.size -ne $Size -or
+        $s.baseline_gflops -le 0 -or $s.panel_gflops -le 0) {
+        throw 'Incomplete paired comparison'
+    }
+} elseif (!$s -or $s.size -ne $Size -or $s.gflops -le 0 -or
     $s.lanes.Count -ne $s.selected.workers -or ($Action -eq 'stress' -and $s.seconds -lt 60)) {
     throw 'Incomplete scheduler report'
 }
@@ -55,6 +60,12 @@ Move-Item -LiteralPath "$file.partial" -Destination $file
 if ($samples.Count) { ConvertTo-Json -InputObject $samples | Set-Content "$file.sensors.json" }
 elseif ($Sensors) { Write-Warning 'No optional counters or hardware sensors were available.' }
 "ZERO $($r.version) | $($r.cpu.Trim()) | $Packing B | $Size x $Size"
+if ($Action -eq 'compare') {
+    $s.challenger | Format-Table
+    $s | Format-Table baseline_gflops,panel_gflops,pair_gain_pct,wins
+    "Saved $file"
+    return
+}
 $s.selected | Format-Table
 $s | Format-Table gflops,cv_pct,seconds,baseline_gflops,candidate_gflops,fallback,cache_hit
 "Saved $file"

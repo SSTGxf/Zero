@@ -161,15 +161,15 @@ void gemm_report(const vector<Mask>& physical,const vector<Mask>& logical,bool t
 
 int main(int argc,char** argv) try {
     string mode=argc==1 ? "--bench" : argv[1];
-    bool scheduling=mode=="--schedule" || mode=="--stress" || mode=="--tune";
+    bool scheduling=mode=="--schedule" || mode=="--stress" || mode=="--tune" || mode=="--compare";
     if (argc>5 || (!scheduling && (argc>2 || (mode!="--info" && mode!="--bench" && mode!="--gemm" && mode!="--test")))) {
-        cerr<<"Usage: zero.exe [--info|--test|--bench|--gemm|--tune|--schedule|--stress] [adaptive|dedicated|performance|balanced|gaming|1..16] [fixed|repack] [size]\n";
+        cerr<<"Usage: zero.exe [--info|--test|--bench|--gemm|--tune|--schedule|--stress|--compare] [adaptive|dedicated|performance|balanced|gaming|1..16] [fixed|repack] [size]\n";
         return 2;
     }
     Hardware h;
     vector<Mask> physical, logical;
     cout<<fixed<<setprecision(2)<<boolalpha;
-    cout<<"{\"version\":\"0.3.0\",\"cpu\":\"";
+    cout<<"{\"version\":\"0.3.1\",\"cpu\":\"";
     for (unsigned char c:h.name) if (c>=32 && c<127 && c!='"' && c!='\\') cout<<char(c);
     cout<<"\",\"avx2\":"<<h.avx2<<",\"fma\":"<<h.fma<<",\"os_ymm\":"<<h.ymm
         <<",\"threads\":"<<popcount(h.allowed)<<",\"core_masks\":[";

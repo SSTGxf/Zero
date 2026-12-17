@@ -11,6 +11,7 @@ pushd build
 set "FLAGS=/nologo /std:c++20 /EHsc /O2 /MT /W4 /WX /c"
 cl %FLAGS% ..\zero.cpp || exit /b 1
 cl %FLAGS% /arch:AVX2 ..\vector.cpp ..\gemm.cpp || exit /b 1
-link /nologo zero.obj vector.obj gemm.obj /out:zero.exe || exit /b 1
+ml64 /nologo /c ..\panel.asm || exit /b 1
+link /nologo panel.obj zero.obj vector.obj gemm.obj /out:zero.exe || exit /b 1
 popd
 echo Built build\zero.exe

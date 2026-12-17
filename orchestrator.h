@@ -5,10 +5,13 @@
 #include <numeric>
 #include <sstream>
 
+// The assembly path consumes complete groups of four K steps.
+extern "C" void zero_panel(const float*,const float*,float*,int,int,int,int);
 namespace orchestrator {
 struct Config {
     int workers=1, kernel=0, kc=256, prefetch=0;
     bool spread=false, steal=false, local=false, spin=false;
+    bool panel=false;
     bool operator==(const Config&) const = default;
 };
 constexpr int height[]={6,4,4,8,12,16}, width[]={16,16,24,8,8,4};
@@ -77,11 +80,23 @@ struct Buffer {
 };
 double seconds(Clock::time_point t) { return chrono::duration<double>(Clock::now()-t).count(); }
 
+// Separate the short B-packing rendezvous from dispatch traffic.
+struct alignas(64) Rendezvous {
+    atomic<unsigned> arrivals=0,generation=0;
+    char padding[56]{};
+    void wait(unsigned count) {
+        unsigned gen=generation.load();
+        if(arrivals.fetch_add(1)==count-1) {
+            arrivals.store(0);
+            ++generation;
+        } else while(generation.load()==gen) _mm_pause();
+    }
+};
 struct Pool {
     Problem& x;
     Config cfg;
     bool fixed;
-    int n,r,w,rows,ld,groups;
+    int n,r,w,rows,ld,groups,cs,bk;
     vector<Mask> masks;
     vector<Lane> lanes;
     Buffer a,c;
@@ -90,14 +105,16 @@ struct Pool {
     atomic<bool> stop=false,started=false,ok=true;
     atomic<unsigned> epoch=0,done=0;
     vector<jthread> workers;
+    unique_ptr<Rendezvous> ready=make_unique<Rendezvous>();
     Pool(Problem& problem,Config config,const Topology& t,bool reuse):
         x(problem),cfg(config),fixed(reuse),n(cfg.workers),r(height[cfg.kernel]),w(width[cfg.kernel]),
         rows((x.m+r-1)/r),ld((x.n+w-1)/w*w),groups(cfg.local?max(1,int(t.l3.size())):1),
-        masks(t.order(cfg.spread)),lanes(n),a(rows*r*x.k),c(rows*r*ld),gate(n+1),packed(n) {
+        cs(ld+(cfg.panel?16:0)),bk(x.k+(cfg.panel?1:0)),
+        masks(t.order(cfg.spread)),lanes(n),a(rows*r*x.k),c(rows*r*cs),gate(n+1),packed(n) {
         masks.resize(n);
         copy_n(x.a.data(),x.m*x.k,a.ptr());
-        fill_n(c.ptr(),rows*r*ld,NAN);
-        for(int g=0;g<groups;g++) bs.emplace_back(x.k*ld);
+        fill_n(c.ptr(),rows*r*cs,NAN);
+        for(int g=0;g<groups;g++) bs.emplace_back(bk*ld);
         if(fixed) pack(0,1);
         try {
             for(int i=0;i<n;i++) {
@@ -115,7 +132,25 @@ struct Pool {
         else gate.arrive_and_wait();
         workers.clear();
     }
+    // The source leading dimension is rounded up to 16 and zero-filled.
+    // Padding both strides breaks repeated cache-set collisions at powers of two.
+    void pack16(int id,int count) {
+        int from=x.k*id/count,to=x.k*(id+1)/count;
+        for(auto& buf:bs) {
+            float* dst=buf.ptr();
+            for(int p0=from;p0<to;p0+=8) {
+                int stopAt=min(p0+8,to);
+                for(int j=0;j<ld;j+=16) for(int p=p0;p<stopAt;p++) {
+                    auto src=&x.b[p*x.ld+j];
+                    auto d=dst+j*bk+p*16;
+                    _mm256_store_ps(d,_mm256_loadu_ps(src));
+                    _mm256_store_ps(d+8,_mm256_loadu_ps(src+8));
+                }
+            }
+        }
+    }
     void pack(int id,int count) {
+        if(cfg.panel) {pack16(id,count);return;}
         for(auto& buf:bs)
             for(int p0=x.k*id/count;p0<x.k*(id+1)/count;p0+=16)
                 for(int j=0;j<ld;j+=w)
@@ -139,14 +174,18 @@ struct Pool {
                         scratch[(t*depth+q)*R+i]=a.ptr()[((row+t)*R+i)*x.k+p+q];
                 for(int j=0;j<ld;j+=W) {
                     if(cfg.prefetch && j+cfg.prefetch*W<ld)
-                        _mm_prefetch(reinterpret_cast<const char*>(b+(j+cfg.prefetch*W)*x.k+p*W),_MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(b+(j+cfg.prefetch*W)*bk+p*W),_MM_HINT_T0);
+                    if constexpr(R==6) if(cfg.panel && depth%4==0) {
+                        zero_panel(scratch,b+j*bk+p*W,c.ptr()+row*R*cs+j,depth,cs,limit,p!=0);
+                        continue;
+                    }
                     for(int t=0;t<limit;t++) {
                         auto pa=scratch+t*depth*R;
-                        auto pb=b+j*x.k+p*W;
-                        auto pc=c.ptr()+(row+t)*R*ld+j;
-                        if constexpr(W==4) narrow(pa,pb,depth,pc,ld,p!=0);
-                        else if constexpr(R==6) tile(pa,pb,depth,pc,ld,p!=0);
-                        else micro<R,W>(pa,pb,depth,pc,ld,p!=0);
+                        auto pb=b+j*bk+p*W;
+                        auto pc=c.ptr()+(row+t)*R*cs+j;
+                        if constexpr(W==4) narrow(pa,pb,depth,pc,cs,p!=0);
+                        else if constexpr(R==6) tile(pa,pb,depth,pc,cs,p!=0);
+                        else micro<R,W>(pa,pb,depth,pc,cs,p!=0);
                     }
                 }
             }
@@ -168,7 +207,10 @@ struct Pool {
         auto start=Clock::now();
         if(!fixed) pack(i,n);
         auto mid=Clock::now();
-        if(!fixed) packed.arrive_and_wait();
+        if(!fixed) {
+            if(cfg.panel && cfg.spin) ready->wait(unsigned(n));
+            else packed.arrive_and_wait();
+        }
         auto compute=Clock::now();
         if(!cfg.steal) work(i,l.first,l.end);
         else {
@@ -216,7 +258,7 @@ struct Pool {
         if(!ok) throw runtime_error("Placement failed");
     }
     double check() {
-        for(int i=0;i<x.m;i++) copy_n(c.ptr()+i*ld,x.n,x.c.data()+i*x.ld);
+        for(int i=0;i<x.m;i++) copy_n(c.ptr()+i*cs,x.n,x.c.data()+i*x.ld);
         return x.verify();
     }
 };
@@ -240,7 +282,7 @@ Sample batch(Pool& p,double duration) {
 void describe(Config c) {
     cout<<"{\"workers\":"<<c.workers<<",\"tile\":\""<<height[c.kernel]<<"x"<<width[c.kernel]
         <<"\",\"kc\":"<<c.kc<<",\"prefetch\":"<<c.prefetch<<",\"spread\":"<<c.spread
-        <<",\"steal\":"<<c.steal<<",\"local_b\":"<<c.local<<",\"spin\":"<<c.spin<<"}";
+        <<",\"steal\":"<<c.steal<<",\"local_b\":"<<c.local<<",\"spin\":"<<c.spin<<",\"panel\":"<<c.panel<<"}";
 }
 double middle(vector<double> samples) {
     sort(samples.begin(),samples.end());
@@ -256,17 +298,26 @@ struct Decision {
     Config choice;
     double baseline=0,challenger=0;
     bool fallback=false;
+    double gain=0;
+    int wins=0;
 };
 // Pair measurements in alternating order to reduce warm-up bias.
-Decision confirm(Problem& x,const Topology& t,bool fixed,Config base,Config candidate) {
-    vector<double> a,b;
-    for(int i=0;i<3;i++) {
-        if(i%2==0) a.push_back(score(x,base,t,fixed,.08));
-        b.push_back(score(x,candidate,t,fixed,.08));
-        if(i%2) a.push_back(score(x,base,t,fixed,.08));
+Decision confirm(Problem& x,const Topology& t,bool fixed,Config base,Config candidate,bool compare=false) {
+    vector<double> a,b,ratios;
+    int wins=0;
+    double duration=compare?.30:.12;
+    if(compare) cout<<",\"pairs_gflops\":[";
+    for(int i=0;i<(compare?9:5);i++) {
+        if(i%2==0) a.push_back(score(x,base,t,fixed,duration));
+        b.push_back(score(x,candidate,t,fixed,duration));
+        if(i%2) a.push_back(score(x,base,t,fixed,duration));
+        ratios.push_back(b.back()/a.back());
+        if(b.back()>a.back()) ++wins;
+        if(compare) cout<<(i?",":"")<<"["<<a.back()<<","<<b.back()<<"]";
     }
-    Decision d{candidate,middle(a),middle(b)};
-    if(d.challenger<d.baseline*1.01 && base!=candidate) {d.choice=base; d.fallback=true;}
+    if(compare) cout<<"]";
+    Decision d{candidate,middle(a),middle(b),false,100*(middle(ratios)-1),wins};
+    if((d.gain<1.0 || d.challenger<d.baseline*1.01) && base!=candidate) {d.choice=base; d.fallback=true;}
     return d;
 }
 Config tune(Problem& x,const Topology& t,bool fixed,Config start,int cap,bool adaptive) {
@@ -305,6 +356,22 @@ Config tune(Problem& x,const Topology& t,bool fixed,Config start,int cap,bool ad
         if(c.spin && c.workers>=int(t.threads.size())) continue;
         if(c.local && t.l3.size()<2) continue;
         test(c);
+    }
+    // Keep the original search intact and challenge it with the panel path.
+    // Always include the physical-core count even if noisy SMT trials won.
+    int winner=best.workers;
+    for(int count:{start.workers,winner}) for(bool spin:{false,true}) {
+        if(spin && count>=int(t.threads.size())) continue;
+        Config fast{count};
+        fast.panel=true;
+        fast.spin=spin;
+        fast.prefetch=1;
+        test(fast);
+        fast.prefetch=0;
+        test(fast);
+        fast.kc=192;
+        fast.prefetch=1;
+        test(fast);
     }
     cout<<"]";
     return best;
@@ -397,6 +464,31 @@ void tests(const Topology& t) {
             ++tested;
         }
     }
+    int panels=0;
+    for(auto shape:{array{1,1,4},array{5,15,8},array{6,16,256},array{7,17,257},
+                    array{136,35,260},array{265,49,513},array{273,96,384}}) {
+        Problem x(shape[0],shape[1],shape[2]);
+        for(int i=0;i<8;i++) {
+            Config c{count,0,i%2?192:256,1};
+            c.panel=true;
+            c.spin=(i&2)!=0;
+            c.steal=(i&4)!=0;
+            bool reuse=(i&1)!=0;
+            Pool p(x,c,t,reuse);
+            p.run();p.check();
+            // Change both the input and reference between calls to detect stale packing.
+            if(!reuse) {
+                x.b[0]=-x.b[0];
+                for(int row=0;row<x.m;row++) x.ref[row*x.n]+=2.*x.a[row*x.k]*x.b[0];
+            } else {
+                p.a.ptr()[0]=x.a[0]=-x.a[0];
+                for(int j=0;j<x.n;j++) x.ref[j]+=2.*x.a[0]*x.b[j];
+            }
+            p.run();p.check();
+            ++panels;
+        }
+    }
+    cout<<",\"panel_tests\":"<<panels;
     cout<<",\"scheduler_tests\":"<<tested<<",\"math_tests\":true,\"f16c\":"<<half;
 }
 }
@@ -429,7 +521,7 @@ void schedule_report(const vector<Mask>& cores,const vector<Mask>& logical,const
     if(n<1 || n>cap) throw invalid_argument("Worker count outside allowed range");
     Config base{n},chosen=base;
     ostringstream key;
-    key<<"030-1-"<<name<<profile<<packing<<size;
+    key<<"031-2-"<<name<<profile<<packing<<size;
     for(auto m:cores) key<<"-c"<<m;
     for(auto m:l3) key<<"-l"<<m;
     for(auto m:logical) key<<"-t"<<m;
@@ -439,10 +531,23 @@ void schedule_report(const vector<Mask>& cores,const vector<Mask>& logical,const
     Problem x(size,size,size);
     cout<<",\"scheduler\":{\"profile\":\""<<profile<<"\",\"size\":"<<size<<",\"fixed_b\":"<<fixed
         <<",\"copy_GBps\":"<<bandwidth();
+    Config panel=base;
+    panel.panel=true;
+    panel.prefetch=1;
+    panel.spin=n<int(logical.size());
+    if(mode=="--compare") {
+        auto result=confirm(x,t,fixed,base,panel,true);
+        cout<<",\"baseline_gflops\":"<<result.baseline<<",\"panel_gflops\":"<<result.challenger
+            <<",\"pair_gain_pct\":"<<result.gain<<",\"wins\":"<<result.wins<<",\"challenger\":";
+        describe(panel);
+        cout<<"}";
+        return;
+    }
     ifstream in(file);
     Config cached;
     bool hit=bool(in>>cached.workers>>cached.kernel>>cached.kc>>cached.prefetch>>cached.spread
-                       >>cached.steal>>cached.local>>cached.spin)
+                       >>cached.steal>>cached.local>>cached.spin>>cached.panel)
+        && (!cached.panel || cached.kernel==0)
         && cached.workers>=1 && cached.workers<=cap && (adaptive || cached.workers==n)
         && cached.kernel>=0 && cached.kernel<6 && cached.kc>=64 && cached.kc<=256 && cached.kc%64==0
         && cached.prefetch>=0 && cached.prefetch<=3 && (!cached.spin || cached.workers<int(logical.size()));
@@ -453,7 +558,20 @@ void schedule_report(const vector<Mask>& cores,const vector<Mask>& logical,const
         cerr<<"Tuning "<<profile<<" "<<packing<<" "<<size<<"\n";
         chosen=tune(x,t,fixed,base,cap,adaptive);
     } else chosen=cached;
+    // Shortlist the physical-core panel independently of noisy screening rounds.
+    if(search && chosen!=panel && chosen!=base && size>=128) {
+        auto runoff=confirm(x,t,fixed,chosen,panel);
+        chosen=runoff.choice;
+        cout<<",\"panel_runoff_gain_pct\":"<<runoff.gain;
+    }
+    if(search && chosen==base && size>=128) chosen=panel;
     auto result=confirm(x,t,fixed,base,chosen);
+    if(search && size>=128 && result.fallback && chosen!=panel) {
+        chosen=panel;
+        result=confirm(x,t,fixed,base,chosen);
+    }
+    cout<<",\"challenger\":";describe(chosen);
+    cout<<",\"pair_gain_pct\":"<<result.gain<<",\"wins\":"<<result.wins;
     cout<<",\"baseline_gflops\":"<<result.baseline<<",\"candidate_gflops\":"<<result.challenger
         <<",\"fallback\":"<<result.fallback;
     if(search || result.fallback) {
@@ -461,7 +579,7 @@ void schedule_report(const vector<Mask>& cores,const vector<Mask>& logical,const
         CreateDirectoryA("results",nullptr);
         ofstream out(file);
         out<<chosen.workers<<" "<<chosen.kernel<<" "<<chosen.kc<<" "<<chosen.prefetch<<" "
-           <<chosen.spread<<" "<<chosen.steal<<" "<<chosen.local<<" "<<chosen.spin<<"\n";
+           <<chosen.spread<<" "<<chosen.steal<<" "<<chosen.local<<" "<<chosen.spin<<" "<<chosen.panel<<"\n";
         out.close();
         if(!out) throw runtime_error("Could not save plan in results");
     }

@@ -3,6 +3,12 @@ Zen Execution & Runtime Optimization · v0.3.1 · Orchestrator
 
 A Windows x64 CPU profiler and experimental FP32 matrix engine for Zen 2. Orchestrator tests alternative ways to divide a matrix multiply among cores and checks each result against FP64. The first target is the Ryzen 7 3800X.
 
+## [ZERO RT · CPU ray tracing](RT.md)
+
+[![Courtyard rendered on the Ryzen 7 3800X](courtyard.png)](RT.md)
+
+Build the standalone Windows viewer with `.\rt_build.cmd` and run `.\build\zero-rt.exe --hd-smt`. The Ryzen 7 3800X rendered the 720p courtyard at **44.46 FPS offscreen** using 16 workers, hard shadows and one reflection bounce. See [controls, tests and timing details](RT.md).
+
 ## Getting started
 
 Install Visual Studio 2022 Build Tools with Desktop development with C++ and a Windows SDK. In PowerShell at the repository root, run

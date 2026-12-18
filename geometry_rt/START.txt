@@ -9,8 +9,8 @@ Leave GTX 570 unchecked if the card is removed. The optional Fermi test
 checks basic ray intersections only. Nothing here requires CUDA.
 
 For DX11 data, use a compatible full add-on support installation of ReShade
-in Prey. Enable the ReShade option before launching. ZERO never replaces an
-existing add-on and never edits ReShade.ini. If the host does not load
+in Prey. Enable the ReShade option before launching. Identical add-ons are reused. A different
+existing add-on is backed up and restored on exit. Locked files trigger process-only mode. If the host does not load
 the add-on, only process data is available. Launching through another process
 that drops the session environment can also prevent capture.
 
@@ -31,5 +31,5 @@ passes. No persistent world reconstruction or game image changes yet.
 A zero in composited is intentional. No Catalyst service is connected.
 
 If a session is interrupted, close Prey and remove only the ZERO.addon64
-copied beside Prey.exe if still present. Existing mods are unaffected.
+copied beside Prey.exe if still present. Restore any ZERO.addon64.*.bak to ZERO.addon64 after checking its contents. Existing mods are unaffected.
 bindings.csv records the first recognized POSITION layout and vertex shader constant buffer sizes in each sampling window for later mapping.

@@ -138,16 +138,22 @@ class Center : Form {
             if(Process.GetProcessesByName("Prey").Length!=0)throw new Exception("Close Prey before launching.");
             File.WriteAllText(Path.Combine(home,"game.txt"),exe);
             var info=new ProcessStartInfo(exe){WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false};
-            info.EnvironmentVariables["ZERO_SESSION"]=session;
+            info.EnvironmentVariables.Remove("ZERO_SESSION");
             WriteControls();
             File.WriteAllText(FileIn("process.csv"),"elapsed_ms,prey_cpu_percent,working_set_bytes,busiest_3d_engine_percent\r\n");
             if(probe.Checked){
                 string dst=Path.Combine(info.WorkingDirectory,"ZERO.addon64");
-                File.Copy(Path.Combine(bin,"ZERO.addon64"),dst,false);installed=dst;
+                try{
+                    Stage(Path.Combine(bin,"ZERO.addon64"),dst);
+                    info.EnvironmentVariables["ZERO_SESSION"]=session;
+                }catch(Exception err){
+                    Say("Probe unavailable at "+dst+" ("+err.Message+"). Continuing with process logging only.");
+                }
             }
+            Say("Launching "+exe);
             game=Process.Start(info);clock.Restart();last=0;cpu=TimeSpan.Zero;rows=0;
             Say("Started Prey PID "+game.Id);timer.Start();stop.Enabled=true;
-        }catch(Exception e){Say(e.Message);stats.Text="Stopped. See log.";Cleanup();Lock(false);}
+        }catch(Exception e){Say(e.ToString());stats.Text="Stopped. See log.";Cleanup();Lock(false);}
     }
     string currentControls;
     void WriteControls(){
@@ -163,13 +169,62 @@ class Center : Form {
         File.AppendAllText(FileIn("process.csv"),String.Format(CultureInfo.InvariantCulture,"{0},{1:F2},{2},{3}\r\n",ms,usage,game.WorkingSet64,GpuUsage()));
         stats.Text=String.Format("Prey    {0:F1}% CPU    /    {1} MB    /    {2}",usage,game.WorkingSet64/1048576,File.Exists(FileIn("frames.csv"))?"DX11 probe connected":"No frame stream");
     }
+    string backup;
+    byte[] stagedHash;
+    static byte[] Digest(string path){
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+        using(var stream=File.OpenRead(path))return sha.ComputeHash(stream);
+    }
+    void Stage(string src,string dst){
+        var hash=Digest(src);
+        if(File.Exists(dst)&&Digest(dst).SequenceEqual(hash)){
+            Say("Reusing identical ZERO add-on. Existing file will stay in place.");
+            return;
+        }
+        string unique=dst+"."+Guid.NewGuid().ToString("N");
+        string tmp=unique+".tmp",old=null;
+        File.Copy(src,tmp,false);
+        try{
+            if(!Digest(tmp).SequenceEqual(hash))throw new IOException("Probe copy verification failed");
+            if(File.Exists(dst)){
+                if((File.GetAttributes(dst)&FileAttributes.ReparsePoint)!=0)throw new IOException("Linked add-on left untouched");
+                old=unique+".bak";
+                File.Replace(tmp,dst,old);
+            }else File.Move(tmp,dst);
+            installed=dst;backup=old;stagedHash=hash;
+        }finally{if(File.Exists(tmp))File.Delete(tmp);}
+        Say(old==null?"Temporary add-on installed.":"Previous add-on backed up at "+old);
+    }
     void Cleanup(){
         if(installed==null)return;
         try{
-            if(File.ReadAllBytes(installed).SequenceEqual(File.ReadAllBytes(Path.Combine(bin,"ZERO.addon64"))))File.Delete(installed);
-            else Say("Add-on changed. Left in place.");
-        }catch(Exception e){Say("Check "+installed+" after exit. "+e.Message);}
-        installed=null;
+            if(File.Exists(installed)){
+                if(!Digest(installed).SequenceEqual(stagedHash)){
+                    Say("Add-on changed during play. Preserved it and any backup. "+backup);return;
+                }
+                if(backup!=null)File.Replace(backup,installed,null);
+                else File.Delete(installed);
+            }else if(backup!=null)File.Move(backup,installed);
+            Say(backup==null?"Temporary add-on removed.":"Previous add-on restored.");
+        }catch(Exception e){Say("Cleanup failed for "+installed+" Backup: "+backup+" "+e.Message);}
+        finally{installed=null;backup=null;stagedHash=null;}
+    }
+    void CheckStage(string dir){
+        string src=Path.Combine(dir,"source"),dst=Path.Combine(dir,"ZERO.addon64");
+        File.WriteAllText(src,"new");
+        Stage(src,dst);Cleanup();
+        if(File.Exists(dst))throw new Exception("Temporary file leaked");
+        File.Copy(src,dst);Stage(src,dst);Cleanup();Stage(dst,dst);Cleanup();
+        if(File.ReadAllText(dst)!="new")throw new Exception("Existing file lost");
+        File.WriteAllText(dst,"old");Stage(src,dst);
+        if(File.ReadAllText(dst)!="new"||File.ReadAllText(backup)!="old")throw new Exception("Backup mismatch");
+        Cleanup();
+        if(File.ReadAllText(dst)!="old")throw new Exception("Restore failed");
+        Stage(src,dst);File.WriteAllText(dst,"changed");string saved=backup;Cleanup();
+        if(File.ReadAllText(dst)!="changed"||File.ReadAllText(saved)!="old")throw new Exception("External edit lost");
+        using(File.Open(dst,FileMode.Open,FileAccess.Read,FileShare.None)){
+            try{Stage(src,dst);throw new Exception("Expected lock failure");}catch(IOException){}
+        }
     }
     static IEnumerable<string> ReadShared(string file){
         if(!File.Exists(file))yield break;
@@ -203,6 +258,7 @@ class Center : Form {
             using(var form=new Center()){
                 var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString())).FullName;
                 try{
+                    form.CheckStage(dir);
                     File.WriteAllText(Path.Combine(dir,"frames.csv"),"header\n1,10,0,0,0,0,50,2,0\n2,30,0,0,0,0,50,2,0\n");
                     if(!Summary(dir,2).Contains("50.0 presents/s, P95 30.00"))return 2;
                     Test("zero-geometry-test.exe","");Test("zero-d3d-capture-test.exe","");

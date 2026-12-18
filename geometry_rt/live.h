@@ -15,7 +15,7 @@ struct Live {
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11SamplerState> linear;
     D3D11_TEXTURE2D_DESC desc{};
-    DXGI_FORMAT zfmt{};
+    DXGI_FORMAT zfmt{},inputFormat{};
     bool pending=false,ready=false;
     unsigned serial=0;
     struct Read {
@@ -40,6 +40,7 @@ struct Live {
         if(a.Width!=z.Width||a.Height!=z.Height||a.ArraySize!=1||z.ArraySize!=1||a.MipLevels!=1||z.MipLevels!=1||
            a.SampleDesc.Count!=1||z.SampleDesc.Count!=1||uint64_t(a.Width)*a.Height>9000000)
             throw std::runtime_error("unsupported depth or color dimensions");
+        inputFormat=z.Format;
         if(z.Format==DXGI_FORMAT_D24_UNORM_S8_UINT)z.Format=DXGI_FORMAT_R24G8_TYPELESS;
         if(z.Format==DXGI_FORMAT_D32_FLOAT)z.Format=DXGI_FORMAT_R32_TYPELESS;
         if(z.Format!=DXGI_FORMAT_R24G8_TYPELESS&&z.Format!=DXGI_FORMAT_R32_TYPELESS)
@@ -107,7 +108,7 @@ struct Live {
         ComPtr<ID3D11DeviceContext> c;d->GetImmediateContext(&c);
         D3D11_TEXTURE2D_DESC a{},z{};back->GetDesc(&a);depth->GetDesc(&z);
         if(!desc.Width)setup(d.Get(),a,z);
-        if(desc.Width!=a.Width||desc.Height!=a.Height||desc.Format!=a.Format||a.Width!=z.Width||a.Height!=z.Height)
+        if(inputFormat!=z.Format||desc.Width!=a.Width||desc.Height!=a.Height||desc.Format!=a.Format||a.Width!=z.Width||a.Height!=z.Height)
             throw std::runtime_error("resolution changed");
         if(pending){
             Read zr(c.Get(),zcopy),cr(c.Get(),colors);

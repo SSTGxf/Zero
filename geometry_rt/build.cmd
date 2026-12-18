@@ -16,7 +16,7 @@ cl /nologo /std:c++20 /EHsc /O2 /MT /arch:AVX2 d3d_test.cpp /Fo..\build\d3d_test
 if /i not "%~1"=="center" exit /b 0
 if not exist ..\sdk\include\reshade.hpp (echo Missing ReShade SDK for Control Center. Geometry tests completed. & exit /b 1)
 copy /Y START.txt ..\build\START.txt >nul || exit /b 1
-cl /nologo /std:c++20 /EHsc /O2 /MT /arch:AVX2 /LD /I..\sdk\include probe.cpp /Fo..\build\probe.obj /link /OUT:..\build\ZERO.addon64 || exit /b 1
+cl /nologo /std:c++20 /EHsc /O2 /MT /arch:AVX2 /LD /I..\sdk\include probe.cpp d3d11.lib dxgi.lib /Fo..\build\probe.obj /link /OUT:..\build\ZERO.addon64 || exit /b 1
 "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /out:..\build\ZeroControlCenter.exe Center.cs || exit /b 1
 start "" /wait ..\build\ZeroControlCenter.exe --test
 exit /b %errorlevel%

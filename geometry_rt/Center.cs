@@ -221,13 +221,28 @@ class Center : Form {
         if(currentControls==value&&File.Exists(FileIn("controls.txt")))return;
         File.WriteAllText(FileIn("controls.txt"),value);currentControls=value;
     }
+    string LightingStatus(){
+        if(!all.Checked)return "Probe connected";
+        try{
+            using(var f=new FileStream(FileIn("lighting.csv"),FileMode.Open,FileAccess.Read,FileShare.ReadWrite)){
+                f.Seek(Math.Max(0,f.Length-2048),SeekOrigin.Begin);
+                using(var reader=new StreamReader(f)){
+                    var lines=reader.ReadToEnd().Split(new[]{'\n'},StringSplitOptions.RemoveEmptyEntries);
+                    if(lines.Length==0)return "RT waiting";
+                    var parts=lines.Last().Trim().Split(',');
+                    if(parts.Length!=13||parts[12]=="status")return "RT waiting";
+                    return parts[12]=="submitted"?"RT "+parts[1]+" / "+parts[4]+" rays":parts[12];
+                }
+            }
+        }catch(IOException){return "RT waiting";}
+    }
     void Tick(){
         if(game.HasExited){Say("Prey exited.");Finish();return;}
         game.Refresh();long ms=clock.ElapsedMilliseconds;var t=game.TotalProcessorTime;
         double usage=(t-cpu).TotalMilliseconds*100/Math.Max(1,ms-last)/Environment.ProcessorCount;
         cpu=t;last=ms;rows++;WriteControls();
         File.AppendAllText(FileIn("process.csv"),String.Format(CultureInfo.InvariantCulture,"{0},{1:F2},{2},{3}\r\n",ms,usage,game.WorkingSet64,GpuUsage()));
-        stats.Text=String.Format("Prey    {0:F1}% CPU    /    {1} MB    /    {2}",usage,game.WorkingSet64/1048576,File.Exists(FileIn("frames.csv"))?"DX11 probe connected":"No frame stream");
+        stats.Text=String.Format("Prey    {0:F1}% CPU    /    {1} MB    /    {2}",usage,game.WorkingSet64/1048576,File.Exists(FileIn("frames.csv"))?LightingStatus():"No frame stream");
     }
     string backup;
     byte[] stagedHash;
@@ -302,9 +317,14 @@ class Center : Form {
             if(fields.Length==9&&double.TryParse(fields[1],NumberStyles.Float,CultureInfo.InvariantCulture,out ms)&&ms>0&&ms<60000)intervals.Add(ms);
         }
         foreach(string line in ReadShared(Path.Combine(dir,"geometry.csv")))if(line.EndsWith(",ok"))captured++;
+        long rays=0;int updates=0,spikes=intervals.Count(x=>x>33.33);
+        foreach(string line in ReadShared(Path.Combine(dir,"lighting.csv"))){
+            var fields=line.Split(',');int count;
+            if(fields.Length==13&&fields[12]=="submitted"&&int.TryParse(fields[4],out count)){updates++;rays+=count;}
+        }
         intervals.Sort();
         string timing=intervals.Count==0?"No present samples":String.Format(CultureInfo.InvariantCulture,"{0:F1} presents/s, P95 {1:F2} ms",1000/intervals.Average(),intervals[(int)Math.Ceiling(.95*intervals.Count)-1]);
-        return timing+" | "+captured+" mesh samples | "+rows+" process samples | "+composites+" RT submissions";
+        return timing+" | "+captured+" mesh samples | "+rows+" process samples | "+composites+" RT submissions | "+updates+" lighting updates | "+rays+" rays | "+spikes+" intervals over 33.33 ms";
     }
     void Finish(){
         if(game!=null&&!game.HasExited){

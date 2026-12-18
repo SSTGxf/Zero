@@ -17,6 +17,7 @@ bool fermiMode=false;
 std::unique_ptr<Live> live;
 std::ofstream effects;
 Texture depthTex;
+unsigned retryAt=0;
 unsigned width=0,height=0,depthScore=0;
 std::map<ID3D11Texture2D*,unsigned> scores;
 void observeDepth(api::command_list* cmd){
@@ -161,7 +162,7 @@ void present(api::command_queue*,api::swapchain* swap,const api::rect*,const api
             if(cfg>>target>>enabled){
                 control.settings.target=std::clamp(target,30,144);
                 int all=0,gpu=0;cfg>>all>>gpu;
-                if(fermiMode!=(gpu==1)||!all)live.reset();
+                if(fermiMode!=(gpu==1)||!all){live.reset();retryAt=0;}
                 lighting=all==1;fermiMode=gpu==1;
                 if(!enabled)sample=false;
                 else if(frame%60==0){inventory=false;sample=true;}
@@ -169,7 +170,7 @@ void present(api::command_queue*,api::swapchain* swap,const api::rect*,const api
         }
         control.observe(ms);
         bool composed=false;
-        if(lighting){
+        if(lighting&&frame>=retryAt){
             try{
                 auto back=reinterpret_cast<ID3D11Texture2D*>(swap->get_current_back_buffer().handle);
                 if(!back)throw std::runtime_error("missing back buffer");
@@ -184,6 +185,7 @@ void present(api::command_queue*,api::swapchain* swap,const api::rect*,const api
                 }
             }catch(const std::exception& e){
                 if(frame%30==0||live)effects<<frame+1<<",,,,,,,,,,,,"<<e.what()<<'\n';
+                if(live)retryAt=frame+30;
                 live.reset();
             }
         }

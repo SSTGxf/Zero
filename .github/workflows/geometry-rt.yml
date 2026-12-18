@@ -11,16 +11,24 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: crosire/reshade
+          ref: dc744a0c73d8a0b98e99e88199b9b341f0830833
+          path: sdk
+          persist-credentials: false
       - name: Build and test (CPU + WARP)
         shell: cmd
         run: geometry_rt\build.cmd
       - uses: actions/upload-artifact@v4
         with:
-          name: zero-geometry-windows-test
+          name: zero-control-center-windows
           path: |
             build/zero-geometry-test.exe
             build/zero-d3d-capture-test.exe
             build/geometry-reflection.ppm
+            build/ZeroControlCenter.exe
+            build/ZERO.addon64
   linux:
     runs-on: ubuntu-latest
     steps:

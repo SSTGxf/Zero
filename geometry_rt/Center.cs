@@ -1,0 +1,180 @@
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Linq;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Windows.Forms;
+using System.Threading.Tasks;
+using System.Globalization;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+class Center : Form {
+    static string home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ZERO");
+    static string bin=AppDomain.CurrentDomain.BaseDirectory;
+    string session,installed;
+    Process game;
+    bool busy;
+    TextBox path=new TextBox(),log=new TextBox();
+    CheckBox probe=new CheckBox(),fermi=new CheckBox(),sample=new CheckBox();
+    NumericUpDown target=new NumericUpDown();
+    Label stats,subtitle;
+    Button start,check,browse,stop;
+    Timer timer=new Timer();
+    TimeSpan cpu;
+    Stopwatch clock=new Stopwatch();
+    long last;
+    int rows;
+    Color mint=Color.FromArgb(98,230,195),panel=Color.FromArgb(35,44,55);
+    T Put<T>(T c,int x,int y,int w,int h,string title) where T:Control {
+        c.SetBounds(x,y,w,h);c.Text=title;Controls.Add(c);return c;
+    }
+    Button Btn(int x,int y,int w,string title,Action fn){
+        Button b=Put(new Button(),x,y,w,40,title);
+        b.FlatStyle=FlatStyle.Flat;b.FlatAppearance.BorderSize=0;b.BackColor=panel;
+        b.Click+=delegate{try{fn();}catch(Exception e){Say(e.Message);}};return b;
+    }
+    void Say(string s){
+        log.AppendText(DateTime.Now.ToString("HH:mm:ss")+"   "+s+Environment.NewLine);
+        if(session!=null)try{File.AppendAllText(Path.Combine(session,"events.log"),s+Environment.NewLine);}catch(IOException){}
+    }
+    static string Detect(){
+        string saved=Path.Combine(home,"game.txt");
+        if(File.Exists(saved)&&File.Exists(File.ReadAllText(saved)))return File.ReadAllText(saved);
+        var dirs=new List<string>();
+        foreach(var drive in DriveInfo.GetDrives())if(drive.DriveType==DriveType.Fixed)dirs.Add(drive.Name+"SteamLibrary");
+        string steam=Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam","SteamPath",null) as string;
+        if(steam!=null){
+            dirs.Add(steam);string file=Path.Combine(steam,"steamapps","libraryfolders.vdf");
+            if(File.Exists(file))foreach(Match m in Regex.Matches(File.ReadAllText(file),"\"path\"\\s+\"([^\"]+)\""))dirs.Add(m.Groups[1].Value.Replace(@"\\",@"\"));
+        }
+        return dirs.Select(d=>Path.Combine(d,@"steamapps\common\Prey\Binaries\Danielle\x64\Release\Prey.exe")).FirstOrDefault(File.Exists)??"";
+    }
+    Center(){
+        Directory.CreateDirectory(home);
+        Text="ZERO Control Center";Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(16,22,29);ForeColor=Color.White;
+        ClientSize=new Size(760,598);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
+        Put(new Label(),26,18,700,42,"ZERO    /    Control Center").Font=new Font("Segoe UI",20,FontStyle.Bold);
+        subtitle=Put(new Label(),28,69,700,26,"PREY    /    DX11 diagnostics     •     In-game reflections unavailable");
+        subtitle.ForeColor=mint;
+        Put(path,28,108,572,30,"");path.BackColor=panel;path.ForeColor=Color.White;
+        browse=Btn(612,101,120,"Browse",delegate{
+            using(var d=new OpenFileDialog{Filter="Prey|Prey.exe"})if(d.ShowDialog()==DialogResult.OK)path.Text=d.FileName;
+        });
+        Put(probe,28,155,370,28,"Use installed ReShade with add-on support");
+        Put(fermi,420,155,305,28,"Include GTX 570 preflight");
+        Put(sample,28,193,370,28,"Sample meshes during play (may stutter)");
+        Put(new Label(),420,196,190,28,"Advisory FPS target");
+        target.Minimum=30;target.Maximum=144;target.Value=60;Put(target,616,193,116,28,"60");
+        start=Btn(28,242,208,"Test and launch Prey",()=>Run(true));start.BackColor=mint;start.ForeColor=BackColor;
+        check=Btn(246,242,148,"Run tests",()=>Run(false));
+        stop=Btn(404,242,155,"Finish on exit",Finish);stop.Enabled=false;
+        Btn(569,242,163,"Open reports",()=>Process.Start("explorer.exe","\""+home+"\""));
+        stats=Put(new Label(),28,306,700,30,"Waiting for a session");
+        Put(log,28,344,704,225,"");log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.BackColor=panel;log.ForeColor=Color.White;log.BorderStyle=BorderStyle.None;log.Font=new Font("Consolas",10);
+        try{path.Text=Detect();}catch(Exception e){Say(e.Message);}
+        Say("CPU and WARP tests run before launch. GTX 570 is optional.");
+        Say("Probe mode temporarily copies ZERO.addon64 beside Prey.exe.");
+        Say("Leave probe off for process-only logging. Existing mods remain active.");
+        timer.Interval=1000;timer.Tick+=delegate{try{Tick();}catch(Exception e){Say(e.Message);Finish();}};
+        FormClosing+=delegate(object sender,FormClosingEventArgs e){
+            if(busy){e.Cancel=true;Say("Wait until testing finishes or Prey exits.");}
+        };
+    }
+    string FileIn(string name){return Path.Combine(session,name);}
+    static string Test(string name,string args){
+        var info=new ProcessStartInfo(Path.Combine(bin,name),args){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+        using(var p=Process.Start(info)){
+            var output=p.StandardOutput.ReadToEndAsync();var err=p.StandardError.ReadToEndAsync();
+            if(!p.WaitForExit(60000)){p.Kill();throw new Exception(name+" timed out");}
+            string detail=output.Result+err.Result;
+            if(p.ExitCode!=0)throw new Exception(name+" failed ("+p.ExitCode+") "+detail);
+            return detail.Trim();
+        }
+    }
+    void Lock(bool b){busy=b;start.Enabled=check.Enabled=browse.Enabled=probe.Enabled=fermi.Enabled=path.Enabled=!b;}
+    async void Run(bool launch){
+        Lock(true);
+        try{
+            session=Path.Combine(home,DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,5));
+            Directory.CreateDirectory(session);stats.Text="Running preflight";
+            Say(await Task.Run(()=>Test("zero-geometry-test.exe","")));
+            Say(await Task.Run(()=>Test("zero-d3d-capture-test.exe","")));
+            if(fermi.Checked)Say(await Task.Run(()=>Test("zero-d3d-capture-test.exe","--fermi")));
+            stats.Text="Preflight passed";
+            if(!launch){Lock(false);return;}
+            string exe=Path.GetFullPath(path.Text.Trim('"'));
+            if(!File.Exists(exe)||!Path.GetFileName(exe).Equals("Prey.exe",StringComparison.OrdinalIgnoreCase))throw new Exception("Browse to Prey.exe.");
+            if(Process.GetProcessesByName("Prey").Length!=0)throw new Exception("Close Prey before launching.");
+            File.WriteAllText(Path.Combine(home,"game.txt"),exe);
+            var info=new ProcessStartInfo(exe){WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false};
+            info.EnvironmentVariables["ZERO_SESSION"]=session;
+            WriteControls();
+            File.WriteAllText(FileIn("process.csv"),"elapsed_ms,prey_cpu_percent,working_set_bytes\r\n");
+            if(probe.Checked){
+                string dst=Path.Combine(info.WorkingDirectory,"ZERO.addon64");
+                File.Copy(Path.Combine(bin,"ZERO.addon64"),dst,false);installed=dst;
+            }
+            game=Process.Start(info);clock.Restart();last=0;cpu=TimeSpan.Zero;rows=0;
+            Say("Started Prey PID "+game.Id);timer.Start();stop.Enabled=true;
+        }catch(Exception e){Say(e.Message);stats.Text="Stopped. See log.";Cleanup();Lock(false);}
+    }
+    void WriteControls(){File.WriteAllText(FileIn("controls.txt"),target.Value+" "+(sample.Checked?"1":"0"));}
+    void Tick(){
+        if(game.HasExited){Say("Prey exit code "+game.ExitCode);Finish();return;}
+        game.Refresh();long ms=clock.ElapsedMilliseconds;var t=game.TotalProcessorTime;
+        double usage=(t-cpu).TotalMilliseconds*100/Math.Max(1,ms-last)/Environment.ProcessorCount;
+        cpu=t;last=ms;rows++;WriteControls();
+        File.AppendAllText(FileIn("process.csv"),String.Format(CultureInfo.InvariantCulture,"{0},{1:F2},{2}\r\n",ms,usage,game.WorkingSet64));
+        stats.Text=String.Format("Prey    {0:F1}% CPU    /    {1} MB    /    {2}",usage,game.WorkingSet64/1048576,File.Exists(FileIn("frames.csv"))?"DX11 probe connected":"No frame stream");
+    }
+    void Cleanup(){
+        if(installed==null)return;
+        try{
+            if(File.ReadAllBytes(installed).SequenceEqual(File.ReadAllBytes(Path.Combine(bin,"ZERO.addon64"))))File.Delete(installed);
+            else Say("Add-on changed. Left in place.");
+        }catch(Exception e){Say("Check "+installed+" after exit. "+e.Message);}
+        installed=null;
+    }
+    static IEnumerable<string> ReadShared(string file){
+        if(!File.Exists(file))yield break;
+        using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite))
+        using(var reader=new StreamReader(stream)){
+            reader.ReadLine();while(!reader.EndOfStream)yield return reader.ReadLine();
+        }
+    }
+    static string Summary(string dir,int rows){
+        var intervals=new List<double>();int captured=0;
+        foreach(string line in ReadShared(Path.Combine(dir,"frames.csv"))){
+            var fields=line.Split(',');double ms;
+            if(fields.Length==9&&double.TryParse(fields[1],NumberStyles.Float,CultureInfo.InvariantCulture,out ms)&&ms>0&&ms<60000)intervals.Add(ms);
+        }
+        foreach(string line in ReadShared(Path.Combine(dir,"geometry.csv")))if(line.EndsWith(",ok"))captured++;
+        intervals.Sort();
+        string timing=intervals.Count==0?"No present samples":String.Format(CultureInfo.InvariantCulture,"{0:F1} presents/s, P95 {1:F2} ms",1000/intervals.Average(),intervals[(int)Math.Ceiling(.95*intervals.Count)-1]);
+        return timing+" | "+captured+" mesh samples | "+rows+" process samples | ZERO reflections off";
+    }
+    void Finish(){
+        if(game!=null&&!game.HasExited){
+            Say("Exit Prey to finish the report and unload the add-on.");return;
+        }
+        timer.Stop();stop.Enabled=false;
+        try{stats.Text=Summary(session,rows);Say(stats.Text);File.WriteAllText(FileIn("summary.txt"),stats.Text);}
+        finally{Cleanup();Lock(false);if(game!=null)game.Dispose();game=null;}
+    }
+    [STAThread] static int Main(string[] args){
+        Application.EnableVisualStyles();
+        if(args.Contains("--test")){
+            using(var form=new Center()){
+                var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString())).FullName;
+                try{
+                    File.WriteAllText(Path.Combine(dir,"frames.csv"),"header\n1,10,0,0,0,0,50,2,0\n2,30,0,0,0,0,50,2,0\n");
+                    if(!Summary(dir,2).Contains("50.0 presents/s, P95 30.00"))return 2;
+                    Test("zero-geometry-test.exe","");Test("zero-d3d-capture-test.exe","");
+                }finally{Directory.Delete(dir,true);}
+            }
+            return 0;
+        }
+        Application.Run(new Center());return 0;
+    }
+}

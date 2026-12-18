@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - name: Build and test (CPU + WARP)
         shell: cmd
-        run: geometry_rt\build.cmd
+        run: geometry_rt\build.cmd center
       - uses: actions/upload-artifact@v4
         with:
           name: zero-control-center-windows
@@ -29,6 +29,7 @@ jobs:
             build/geometry-reflection.ppm
             build/ZeroControlCenter.exe
             build/ZERO.addon64
+            build/START.txt
   linux:
     runs-on: ubuntu-latest
     steps:

@@ -25,6 +25,27 @@ class Center : Form {
     Stopwatch clock=new Stopwatch();
     long last;
     int rows;
+    List<PerformanceCounter> gpu=new List<PerformanceCounter>();
+    void ReleaseCounters(){
+        foreach(var counter in gpu)counter.Dispose();
+        gpu.Clear();
+    }
+    string GpuUsage(){
+        try{
+            if(rows==2 || rows%30==0){
+                ReleaseCounters();
+                var engines=new PerformanceCounterCategory("GPU Engine");
+                string prefix="pid_"+game.Id+"_";
+                foreach(var id in engines.GetInstanceNames().Where(x=>x.StartsWith(prefix)&&x.EndsWith("_3D"))){
+                    var counter=new PerformanceCounter("GPU Engine","Utilization Percentage",id,true);
+                    gpu.Add(counter);counter.NextValue();
+                }
+                return "";
+            }
+            if(gpu.Count>0)return gpu.Max(c=>c.NextValue()).ToString("F1",CultureInfo.InvariantCulture);
+        }catch(Exception e){if(rows==2)Say("GPU counters unavailable: "+e.Message);ReleaseCounters();}
+        return "";
+    }
     Color mint=Color.FromArgb(98,230,195),panel=Color.FromArgb(35,44,55);
     T Put<T>(T c,int x,int y,int w,int h,string title) where T:Control {
         c.SetBounds(x,y,w,h);c.Text=title;Controls.Add(c);return c;
@@ -36,7 +57,7 @@ class Center : Form {
     }
     void Say(string s){
         log.AppendText(DateTime.Now.ToString("HH:mm:ss")+"   "+s+Environment.NewLine);
-        if(session!=null)try{File.AppendAllText(Path.Combine(session,"events.log"),s+Environment.NewLine);}catch(IOException){}
+        if(session!=null)try{File.AppendAllText(Path.Combine(session,"events.log"),s+Environment.NewLine);}catch(Exception){}
     }
     static string Detect(){
         string saved=Path.Combine(home,"game.txt");
@@ -68,7 +89,7 @@ class Center : Form {
         target.Minimum=30;target.Maximum=144;target.Value=60;Put(target,616,193,116,28,"60");
         start=Btn(28,242,208,"Test and launch Prey",()=>Run(true));start.BackColor=mint;start.ForeColor=BackColor;
         check=Btn(246,242,148,"Run tests",()=>Run(false));
-        stop=Btn(404,242,155,"Finish on exit",Finish);stop.Enabled=false;
+        stop=Btn(404,242,155,"Mark event",()=>Say("Gameplay marker at "+clock.ElapsedMilliseconds+" ms"));stop.Enabled=false;
         Btn(569,242,163,"Open reports",()=>Process.Start("explorer.exe","\""+home+"\""));
         stats=Put(new Label(),28,306,700,30,"Waiting for a session");
         Put(log,28,344,704,225,"");log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.BackColor=panel;log.ForeColor=Color.White;log.BorderStyle=BorderStyle.None;log.Font=new Font("Consolas",10);
@@ -76,7 +97,7 @@ class Center : Form {
         Say("CPU and WARP tests run before launch. GTX 570 is optional.");
         Say("Probe mode temporarily copies ZERO.addon64 beside Prey.exe.");
         Say("Leave probe off for process-only logging. Existing mods remain active.");
-        timer.Interval=1000;timer.Tick+=delegate{try{Tick();}catch(Exception e){Say(e.Message);Finish();}};
+        timer.Interval=1000;timer.Tick+=OnTimer;
         FormClosing+=delegate(object sender,FormClosingEventArgs e){
             if(busy){e.Cancel=true;Say("Wait until testing finishes or Prey exits.");}
         };
@@ -91,6 +112,15 @@ class Center : Form {
             if(p.ExitCode!=0)throw new Exception(name+" failed ("+p.ExitCode+") "+detail);
             return detail.Trim();
         }
+    }
+    void OnTimer(object sender,EventArgs e){
+        try{Tick();}catch(Exception err){
+            Say(err.Message);
+            if(game!=null){timer.Tick-=OnTimer;timer.Tick+=WaitForExit;}
+        }
+    }
+    void WaitForExit(object sender,EventArgs e){
+        if(game!=null&&game.HasExited){timer.Tick-=WaitForExit;timer.Tick+=OnTimer;Finish();}
     }
     void Lock(bool b){busy=b;start.Enabled=check.Enabled=browse.Enabled=probe.Enabled=fermi.Enabled=path.Enabled=!b;}
     async void Run(bool launch){
@@ -110,7 +140,7 @@ class Center : Form {
             var info=new ProcessStartInfo(exe){WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false};
             info.EnvironmentVariables["ZERO_SESSION"]=session;
             WriteControls();
-            File.WriteAllText(FileIn("process.csv"),"elapsed_ms,prey_cpu_percent,working_set_bytes\r\n");
+            File.WriteAllText(FileIn("process.csv"),"elapsed_ms,prey_cpu_percent,working_set_bytes,busiest_3d_engine_percent\r\n");
             if(probe.Checked){
                 string dst=Path.Combine(info.WorkingDirectory,"ZERO.addon64");
                 File.Copy(Path.Combine(bin,"ZERO.addon64"),dst,false);installed=dst;
@@ -119,13 +149,18 @@ class Center : Form {
             Say("Started Prey PID "+game.Id);timer.Start();stop.Enabled=true;
         }catch(Exception e){Say(e.Message);stats.Text="Stopped. See log.";Cleanup();Lock(false);}
     }
-    void WriteControls(){File.WriteAllText(FileIn("controls.txt"),target.Value+" "+(sample.Checked?"1":"0"));}
+    string currentControls;
+    void WriteControls(){
+        string value=target.Value+" "+(sample.Checked?"1":"0");
+        if(currentControls==value&&File.Exists(FileIn("controls.txt")))return;
+        File.WriteAllText(FileIn("controls.txt"),value);currentControls=value;
+    }
     void Tick(){
         if(game.HasExited){Say("Prey exit code "+game.ExitCode);Finish();return;}
         game.Refresh();long ms=clock.ElapsedMilliseconds;var t=game.TotalProcessorTime;
         double usage=(t-cpu).TotalMilliseconds*100/Math.Max(1,ms-last)/Environment.ProcessorCount;
         cpu=t;last=ms;rows++;WriteControls();
-        File.AppendAllText(FileIn("process.csv"),String.Format(CultureInfo.InvariantCulture,"{0},{1:F2},{2}\r\n",ms,usage,game.WorkingSet64));
+        File.AppendAllText(FileIn("process.csv"),String.Format(CultureInfo.InvariantCulture,"{0},{1:F2},{2},{3}\r\n",ms,usage,game.WorkingSet64,GpuUsage()));
         stats.Text=String.Format("Prey    {0:F1}% CPU    /    {1} MB    /    {2}",usage,game.WorkingSet64/1048576,File.Exists(FileIn("frames.csv"))?"DX11 probe connected":"No frame stream");
     }
     void Cleanup(){
@@ -160,7 +195,7 @@ class Center : Form {
         }
         timer.Stop();stop.Enabled=false;
         try{stats.Text=Summary(session,rows);Say(stats.Text);File.WriteAllText(FileIn("summary.txt"),stats.Text);}
-        finally{Cleanup();Lock(false);if(game!=null)game.Dispose();game=null;}
+        finally{ReleaseCounters();Cleanup();Lock(false);if(game!=null)game.Dispose();game=null;}
     }
     [STAThread] static int Main(string[] args){
         Application.EnableVisualStyles();

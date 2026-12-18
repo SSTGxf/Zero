@@ -1,5 +1,5 @@
 # ZERO Geometry RT — experimental foundation
-This is an additive test module, NOT a Prey plug-in or an in-game ray-tracing release.
+See [Control Center instructions](START.txt) for live DX11 sampling. The game compositor remains unimplemented. Build the full package with geometry_rt\build.cmd center after checking out the ReShade SDK at the pinned CI revision into sdk/. The original build.cmd without arguments still runs standalone diagnostics.
 Main ZERO currently contains standalone CPU/DirectCompute benchmarks. The previous ReShade package is not in this repository. No game files are changed.
 
 ## Test on Windows
@@ -13,7 +13,7 @@ The test is not intended for an unstable overclock. The launcher does not instal
 
 ## Implemented
 - Explicit immediate-context indexed triangle-list capture adapter for float3 positions and 16/32-bit indices. Requires known vertex slot/position offset. Staging copies synchronize with the GPU, so use only for bounded diagnostic snapshots, not every draw.
-- Mesh cache keyed by caller-provided stable ID, instance transforms, world-space snapshot rebuild using existing AVX2 BVH. Caller must invalidate mutated mesh IDs and supply current transforms; no automatic hook or incremental BVH refit.
+- Mesh cache keyed by caller-provided stable ID, instance transforms, world-space snapshot rebuild using existing AVX2 BVH. Caller must invalidate mutated mesh IDs and supply current transforms; no persistent world tracking or incremental BVH refit.
 - Geometry-based reflected rays with simple constant material colors and background; off-camera geometry is testable. No textures, light extraction, skeletal animation or game-space compositing.
 - Material/depth/normal-aware spatial filtering (reference implementation, not a temporal denoiser).
 - Bounded adaptive settings policy (Catalyst-compatible concept only; no live IPC or Catalyst connection).

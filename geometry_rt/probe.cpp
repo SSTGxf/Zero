@@ -14,8 +14,8 @@ struct Layout {UINT slot,pos,format;};
 std::mutex guard;
 std::unordered_map<uint64_t,Layout> layouts;
 std::atomic<unsigned> draws{},indices{},instanced{},skipped{};
-std::atomic<bool> sample{};
-std::ofstream frames,detail;
+std::atomic<bool> sample{},inventory{};
+std::ofstream frames,detail,bindings;
 std::filesystem::path root;
 Controller control;
 unsigned frame=0;
@@ -54,6 +54,20 @@ bool draw(api::command_list* cmd,uint32_t count,uint32_t instances,uint32_t firs
             if(it==layouts.end()){++skipped;return false;}
             info=it->second;
         }
+        // Inventory one candidate per sampled frame, including unsupported layouts.
+
+        if(!inventory.exchange(true)){
+            std::lock_guard lock(guard);
+            bindings<<frame<<','<<info.slot<<','<<info.pos<<','<<info.format;
+            ID3D11Buffer* constants[14]{};
+            ctx->VSGetConstantBuffers(0,14,constants);
+            for(auto* cb:constants){
+                D3D11_BUFFER_DESC d{};
+                if(cb){cb->GetDesc(&d);cb->Release();}
+                bindings<<','<<d.ByteWidth;
+            }
+            bindings<<'\n'<<std::flush;
+        }
         if(info.format!=unsigned(api::format::r32g32b32_float)||info.slot>=32||info.pos==UINT_MAX){++skipped;return false;}
         ComPtr<ID3D11Buffer> vb,ib;UINT stride=0,off=0;DXGI_FORMAT fmt;
         ctx->IAGetVertexBuffers(info.slot,1,&vb,&stride,&off);ctx->IAGetIndexBuffer(&ib,&fmt,&off);
@@ -91,10 +105,13 @@ void present(api::command_queue*,api::swapchain* swap,const api::rect*,const api
             auto n=GetEnvironmentVariableW(L"ZERO_SESSION",path,32768);
             if(!n||n>=32768)return;
             root=path;
-            frames.open(root/"frames.csv");detail.open(root/"geometry.csv");
+            frames.open(root/"frames.csv");detail.open(root/"geometry.csv");bindings.open(root/"bindings.csv");
             if(!frames||!detail)return;
             frames<<"frame,present_interval_ms,indexed_draws,submitted_indices,instanced_draws,skips,advised_scale,advised_segments,composited\n";
             detail<<"frame,stride,position_offset,local_triangles,read_ms,bvh_ms,probe_rays,hits,trace_us,status\n";
+            bindings<<"frame,position_slot,offset,format";
+            for(int i=0;i<14;i++)bindings<<",vs_cb"<<i<<"_bytes";
+            bindings<<'\n';
             previous=now;
         }
         double ms=std::chrono::duration<double,std::milli>(now-previous).count();previous=now;
@@ -103,7 +120,7 @@ void present(api::command_queue*,api::swapchain* swap,const api::rect*,const api
             std::ifstream cfg(root/"controls.txt");
             if(cfg>>target>>enabled){
                 control.settings.target=std::clamp(target,30,144);
-                sample=enabled==1;
+                inventory=false;sample=enabled==1;
             }else sample=false;
         }
         control.observe(ms);

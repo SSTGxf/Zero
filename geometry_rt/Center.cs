@@ -16,7 +16,7 @@ class Center : Form {
     Process game;
     bool busy;
     TextBox path=new TextBox(),log=new TextBox();
-    CheckBox probe=new CheckBox(),fermi=new CheckBox(),sample=new CheckBox();
+    CheckBox probe=new CheckBox(),fermi=new CheckBox(),sample=new CheckBox(),all=new CheckBox();
     NumericUpDown target=new NumericUpDown();
     Label stats,subtitle;
     Button start,check,browse,stop;
@@ -74,26 +74,28 @@ class Center : Form {
     Center(){
         if(File.Exists(home))home+="-Reports";
         Directory.CreateDirectory(home);
-        Text="ZERO Control Center  /  Steam + Attach 1.1";Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(16,22,29);ForeColor=Color.White;
+        Text="ZERO Control Center  /  Combined RT 1.2";Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(16,22,29);ForeColor=Color.White;
         ClientSize=new Size(760,598);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
         Put(new Label(),26,18,700,42,"ZERO    /    Control Center").Font=new Font("Segoe UI",20,FontStyle.Bold);
-        subtitle=Put(new Label(),28,69,700,26,"PREY    /    DX11 diagnostics     •     In-game reflections unavailable");
+        subtitle=Put(new Label(),28,69,700,26,"PREY    /    DX11    /    Experimental visible-surface ray tracing");
         subtitle.ForeColor=mint;
         Put(path,28,108,572,30,"");path.BackColor=panel;path.ForeColor=Color.White;
         browse=Btn(612,101,120,"Browse",delegate{
             using(var d=new OpenFileDialog{Filter="Prey|Prey.exe"})if(d.ShowDialog()==DialogResult.OK)path.Text=d.FileName;
         });
         Put(probe,28,155,370,28,"Use installed ReShade with add-on support");
-        Put(fermi,420,155,305,28,"Include GTX 570 preflight");
+        Put(fermi,420,155,305,28,"GTX 570 queries + preflight");
         Put(sample,28,193,370,28,"Sample meshes during play (may stutter)");
-        Put(new Label(),420,196,190,28,"Advisory FPS target");
+        Put(new Label(),420,196,190,28,"RT FPS target");
         target.Minimum=30;target.Maximum=144;target.Value=60;Put(target,616,193,116,28,"60");
         start=Btn(28,242,208,"Launch / Attach",()=>Run(true));start.BackColor=mint;start.ForeColor=BackColor;
         check=Btn(246,242,148,"Run tests",()=>Run(false));
         stop=Btn(404,242,155,"Mark event",()=>Say("Gameplay marker at "+clock.ElapsedMilliseconds+" ms"));stop.Enabled=false;
         Btn(569,242,163,"Open reports",()=>Process.Start("explorer.exe","\""+home+"\""));
         stats=Put(new Label(),28,306,700,30,"Waiting for a session");
-        Put(log,28,344,704,225,"");log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.BackColor=panel;log.ForeColor=Color.White;log.BorderStyle=BorderStyle.None;log.Font=new Font("Consolas",10);
+        Put(all,28,337,700,26,"Combined RT    /    reflections + shadows + AO + indirect + temporal");
+        all.CheckedChanged+=delegate{if(all.Checked&&!busy)probe.Checked=true;};
+        Put(log,28,370,704,205,"");log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.BackColor=panel;log.ForeColor=Color.White;log.BorderStyle=BorderStyle.None;log.Font=new Font("Consolas",10);
         try{path.Text=Detect();}catch(Exception e){Say(e.Message);}
         Say("Launch / Attach logs Prey. Run tests separately for CPU and WARP.");
         Say("Probe mode temporarily copies ZERO.addon64 beside Prey.exe.");
@@ -215,7 +217,7 @@ class Center : Form {
     }
     string currentControls;
     void WriteControls(){
-        string value=target.Value+" "+(sample.Checked?"1":"0");
+        string value=target.Value+" "+(sample.Checked?"1":"0")+" "+(all.Checked?"1":"0")+" "+(fermi.Checked?"1":"0");
         if(currentControls==value&&File.Exists(FileIn("controls.txt")))return;
         File.WriteAllText(FileIn("controls.txt"),value);currentControls=value;
     }
@@ -293,15 +295,16 @@ class Center : Form {
         }
     }
     static string Summary(string dir,int rows){
-        var intervals=new List<double>();int captured=0;
+        var intervals=new List<double>();int captured=0,composites=0;
         foreach(string line in ReadShared(Path.Combine(dir,"frames.csv"))){
             var fields=line.Split(',');double ms;
+            if(fields.Length==9&&fields[8]=="1")composites++;
             if(fields.Length==9&&double.TryParse(fields[1],NumberStyles.Float,CultureInfo.InvariantCulture,out ms)&&ms>0&&ms<60000)intervals.Add(ms);
         }
         foreach(string line in ReadShared(Path.Combine(dir,"geometry.csv")))if(line.EndsWith(",ok"))captured++;
         intervals.Sort();
         string timing=intervals.Count==0?"No present samples":String.Format(CultureInfo.InvariantCulture,"{0:F1} presents/s, P95 {1:F2} ms",1000/intervals.Average(),intervals[(int)Math.Ceiling(.95*intervals.Count)-1]);
-        return timing+" | "+captured+" mesh samples | "+rows+" process samples | ZERO reflections off";
+        return timing+" | "+captured+" mesh samples | "+rows+" process samples | "+composites+" RT submissions";
     }
     void Finish(){
         if(game!=null&&!game.HasExited){

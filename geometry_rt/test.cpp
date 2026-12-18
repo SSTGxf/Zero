@@ -1,9 +1,18 @@
+#include "lighting.h"
 #include "core.h"
 #include <iostream>
 #include <fstream>
 using namespace zero::geometry;
 void check(bool value){if(!value)throw std::runtime_error("assertion failed");}
 int main(int argc,char** argv) try {
+    Lighting fx;std::vector<Surface> grid;
+    for(int y=0;y<24;y++)for(int x=0;x<32;x++){float z=2+.22f*cosf(x*.6f)+.15f*sinf(y*.7f);grid.push_back({{(x-16)*.07f,(y-12)*.07f,z},{.8f,x/32.f,.4f}});}
+    fx.render(grid,32,24,3,42,cpuBatch);
+    auto lit=fx.render(grid,32,24,3,43,cpuBatch);
+    check(fx.shadow&&fx.gi&&fx.reflection&&fx.ao&&fx.secondary&&fx.history);
+    for(auto p:lit)check(finite(p.color));
+    for(auto& p:grid)p.p.z*=1.5f;
+    fx.render(grid,32,24,2,44,cpuBatch);check(!fx.history);
     std::vector<V> v{{-3,-3,2},{3,-3,2},{0,3,2},{-3,-3,-2},{3,-3,-2},{0,3,-2}};
     std::vector<uint16_t> ix{0,1,2,3,4,5};
     Draw d;d.count=3;d.indexBytes=2;

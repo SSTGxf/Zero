@@ -17,7 +17,7 @@ the add-on, only process data is available. Attach alone cannot install a probe 
 
 Enable Sample meshes to attempt one local-space snapshot every 60 presents.
 This can stall gameplay. Disable sampling to keep recording frame timings.
-Advisory FPS changes the local controller's recommendations only.
+The FPS target controls the local RT budget.
 Play for a minute in a loaded area and exit Prey normally. Keep Control Center
 open until the report appears. Open reports and share the newest session
 folder if you want to troubleshoot. No automatic uploads.
@@ -28,9 +28,22 @@ are application presents across swapchains, not displayed FPS. geometry.csv:
 accepted float3 POSITION draws, local triangle count, readback and BVH
 time, debug rays and hits. Probe rays test local geometry along +Z.
 Zero hits are possible for edge-on meshes. Draw counts include non-world
-passes. No persistent world reconstruction or game image changes yet.
-A zero in composited is intentional. No Catalyst service is connected.
+passes. No persistent world reconstruction.
+Diagnostic mode leaves composited at zero. No Catalyst service is connected.
 
 If a session is interrupted, close Prey and remove only the ZERO.addon64
 copied beside Prey.exe if still present. Restore any ZERO.addon64.*.bak to ZERO.addon64 after checking its contents. Existing mods are unaffected.
 bindings.csv records the first recognized POSITION layout and vertex shader constant buffer sizes in each sampling window for later mapping.
+
+1.2 Combined RT test (supersedes the diagnostic-only notes above)
+Close Prey. Check Combined RT before Launch / Attach with full ReShade add-on
+support. Leave GTX 570 off unless installed. Play in an SDR 8-bit scene
+without MSAA. Toggle Combined RT during gameplay to compare. The separate
+Sample meshes option adds synchronous indexed geometry diagnostics.
+The RT FPS target adjusts the depth grid, update rate and bounce budget.
+lighting.csv contains per-update rays and hits. frames.csv column 9 counts
+submitted overlays, not proof of visible results. Check lighting.csv for
+depth errors. Capture depends on matching uncleared depth at Present.
+Only visible surfaces are reconstructed. Projection, light direction and
+reflectance are estimates. History lacks motion vectors. Expect ghosting,
+HUD contamination and frame spikes. This does not connect to Catalyst.

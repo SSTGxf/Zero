@@ -1,4 +1,4 @@
-#include "d3d_capture.h"
+#include "live.h"
 #include <reshade.hpp>
 #include <atomic>
 #include <filesystem>
@@ -11,7 +11,27 @@ using Event=reshade::addon_event;
 using Clock=std::chrono::steady_clock;
 namespace {
 struct Layout {UINT slot,pos,format;};
-std::mutex guard;
+std::recursive_mutex guard;
+std::atomic<bool> lighting{};
+bool fermiMode=false;
+std::unique_ptr<Live> live;
+std::ofstream effects;
+Texture depthTex;
+unsigned width=0,height=0,depthScore=0;
+std::map<ID3D11Texture2D*,unsigned> scores;
+void observeDepth(api::command_list* cmd){
+    auto ctx=reinterpret_cast<ID3D11DeviceContext*>(cmd->get_native());
+    if(!ctx||ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return;
+    ComPtr<ID3D11DepthStencilView> view;ctx->OMGetRenderTargets(0,nullptr,&view);
+    if(!view)return;
+    ComPtr<ID3D11Resource> resource;view->GetResource(&resource);
+    Texture t;if(FAILED(resource.As(&t)))return;
+    D3D11_TEXTURE2D_DESC a{};t->GetDesc(&a);
+    std::lock_guard lock(guard);
+    if(a.Width!=width||a.Height!=height||a.SampleDesc.Count!=1||a.ArraySize!=1||a.MipLevels!=1)return;
+    unsigned score=++scores[t.Get()];
+    if(score>depthScore){depthTex=t;depthScore=score;}
+}
 std::unordered_map<uint64_t,Layout> layouts;
 std::atomic<unsigned> draws{},indices{},instanced{},skipped{};
 std::atomic<bool> sample{},inventory{};
@@ -40,6 +60,9 @@ void destroy(api::device*,api::pipeline p){
 }
 bool draw(api::command_list* cmd,uint32_t count,uint32_t instances,uint32_t first,int32_t base,uint32_t) noexcept {
     ++draws;indices+=count*instances;
+    if(lighting&&draws.load()%16==1&&cmd->get_device()->get_api()==api::device_api::d3d11){
+        try{observeDepth(cmd);}catch(...){}
+    }
     if(instances!=1){++instanced;return false;}
     if(!sample.load()||count<30||count>60000||count%3)return false;
     try{
@@ -127,19 +150,46 @@ void present(api::command_queue*,api::swapchain* swap,const api::rect*,const api
             bindings<<"frame,position_slot,offset,format";
             for(int i=0;i<14;i++)bindings<<",vs_cb"<<i<<"_bytes";
             bindings<<'\n';
+            effects.open(root/"lighting.csv");
+            effects<<"frame,backend,update,triangles,rays,reflection_hits,shadow_hits,ao_hits,indirect_hits,secondary_hits,history_pixels,cpu_submit_ms,status\n";
             previous=now;
         }
         double ms=std::chrono::duration<double,std::milli>(now-previous).count();previous=now;
-        if(frame%60==0){
+        if(frame%15==0){
             int target=0,enabled=0;
             std::ifstream cfg(root/"controls.txt");
             if(cfg>>target>>enabled){
                 control.settings.target=std::clamp(target,30,144);
-                inventory=false;sample=enabled==1;
+                int all=0,gpu=0;cfg>>all>>gpu;
+                if(fermiMode!=(gpu==1)||!all)live.reset();
+                lighting=all==1;fermiMode=gpu==1;
+                if(!enabled)sample=false;
+                else if(frame%60==0){inventory=false;sample=true;}
             }else sample=false;
         }
         control.observe(ms);
-        frames<<++frame<<','<<ms<<','<<draws.exchange(0)<<','<<indices.exchange(0)<<','<<instanced.exchange(0)<<','<<skipped.exchange(0)<<','<<control.settings.scale<<','<<control.settings.segments<<",0\n";
+        bool composed=false;
+        if(lighting){
+            try{
+                auto back=reinterpret_cast<ID3D11Texture2D*>(swap->get_current_back_buffer().handle);
+                if(!back)throw std::runtime_error("missing back buffer");
+                D3D11_TEXTURE2D_DESC a{};back->GetDesc(&a);width=a.Width;height=a.Height;
+                if(!depthTex)throw std::runtime_error("waiting for matching depth");
+                if(!live)live=std::make_unique<Live>();
+                auto prior=live->serial;
+                composed=live->tick(back,depthTex.Get(),control.settings,fermiMode,frame);
+                auto& f=live->fx;
+                if(prior!=live->serial){
+                    effects<<frame+1<<','<<(fermiMode?"570":"cpu")<<','<<live->serial<<','<<f.triangles<<','<<f.rays<<','<<f.reflection<<','<<f.shadow<<','<<f.ao<<','<<f.gi<<','<<f.secondary<<','<<f.history<<','<<std::chrono::duration<double,std::milli>(Clock::now()-now).count()<<",submitted\n";
+                }
+            }catch(const std::exception& e){
+                if(frame%30==0||live)effects<<frame+1<<",,,,,,,,,,,,"<<e.what()<<'\n';
+                live.reset();
+            }
+        }
+        depthTex.Reset();depthScore=0;scores.clear();
+        if(frame%30==0)effects.flush();
+        frames<<++frame<<','<<ms<<','<<draws.exchange(0)<<','<<indices.exchange(0)<<','<<instanced.exchange(0)<<','<<skipped.exchange(0)<<','<<control.settings.scale<<','<<control.settings.segments<<','<<int(composed)<<'\n';
         if(frame%30==0)frames.flush();
     }catch(...){sample=false;}
 }

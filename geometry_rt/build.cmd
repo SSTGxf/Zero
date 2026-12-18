@@ -9,6 +9,7 @@ call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
 if not exist ..\build mkdir ..\build
 cl /nologo /std:c++20 /EHsc /O2 /MT /arch:AVX2 test.cpp /Fo..\build\geometry_test.obj /Fe..\build\zero-geometry-test.exe || exit /b 1
 fxc /nologo /T cs_5_0 /E main /O3 /Fh ..\build\geometry_shader.h /Vn geometry_shader trace.hlsl || exit /b 1
+for %%s in (vs ps) do fxc /nologo /T %%s_5_0 /E %%s /O3 /Fh ..\build\zero_%%s.h /Vn zero_%%s composite.hlsl || exit /b 1
 cl /nologo /std:c++20 /EHsc /O2 /MT /arch:AVX2 d3d_test.cpp /Fo..\build\d3d_test.obj /Fe..\build\zero-d3d-capture-test.exe d3d11.lib dxgi.lib || exit /b 1
 ..\build\zero-geometry-test.exe ..\build\geometry-reflection.ppm || exit /b 1
 ..\build\zero-d3d-capture-test.exe || exit /b 1

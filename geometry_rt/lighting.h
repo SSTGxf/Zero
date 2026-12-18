@@ -10,7 +10,7 @@ struct Lighting {
     std::vector<V> source;
     // Delta in display space. Positive camera Z, approximate perspective.
     template<class Batch>
-    std::vector<Sample> render(const std::vector<Surface>& grid,int width,int height,int segments,unsigned seed,Batch query){
+    std::vector<Sample> render(const std::vector<Surface>& grid,int width,int height,int segments,unsigned /*update*/,Batch query){
         if(width<3||height<3||width>256||height>256||grid.size()!=size_t(width*height))
             throw std::runtime_error("grid dimensions");
         if(w!=width||h!=height){last.clear();w=width;h=height;}
@@ -32,8 +32,14 @@ struct Lighting {
         std::vector<Work> jobs;
         std::vector<rt::Ray> paths;
         auto emit=[&](V o,V d,Work job){jobs.push_back(job);paths.emplace_back(o,d);};
-        auto random=[&](){seed=1664525u*seed+1013904223u;return float(seed>>8)/16777216.f;};
-        auto diffuse=[&](V n){
+        // Keep each ray independent of frame number, BVH ordering and earlier misses.
+        auto diffuse=[](V n,unsigned pixel,unsigned stream){
+            uint32_t seed=(pixel+1u)*0x9e3779b9u ^ stream*0x85ebca6bu;
+            auto random=[&](){
+                seed^=seed>>16;seed*=0x7feb352du;seed^=seed>>15;
+                seed*=0x846ca68bu;seed^=seed>>16;
+                return float(seed>>8)/16777216.f;
+            };
             float z=random()*2-1,a=random()*2*rt::pi,r=sqrtf(1-z*z);
             return rt::unit(n+V{r*cosf(a),r*sinf(a),z});
         };
@@ -45,8 +51,8 @@ struct Lighting {
             s.normal=n;s.depth=p.z;s.material=0;
             V o=p+n*(.002f*p.z);
             emit(o,light,{i,0,c*(-.28f*rt::saturate(rt::dot(n,light)))});
-            emit(o,diffuse(n),{i,1,c*-.32f});
-            emit(o,diffuse(n),{i,2,c*.33f});
+            emit(o,diffuse(n,i,1),{i,1,c*-.32f});
+            emit(o,diffuse(n,i,2),{i,2,c*.33f});
             float f=.12f+.35f*std::pow(1+std::clamp(rt::dot(n,d),-1.f,0.f),5.f);
             emit(o,rt::unit(d-n*(2*rt::dot(d,n))),{i,3,{f,f,f}});
         }
@@ -66,7 +72,7 @@ struct Lighting {
                 if(bounce)++secondary;
                 V d=old[j].d,n=t.n;if(rt::dot(n,d)>0)n=n*-1;
                 V p=old[j].o+d*hit.t;
-                emit(p+n*(.002f*p.z),k==2?diffuse(n):rt::unit(d-n*(2*rt::dot(d,n))),{i,k,weight*c*.36f});
+                emit(p+n*(.002f*p.z),k==2?diffuse(n,i,3+bounce):rt::unit(d-n*(2*rt::dot(d,n))),{i,k,weight*c*.36f});
             }
         }
         result=denoise(result,w,h);

@@ -11,6 +11,18 @@ int main(int argc,char** argv) try {
     auto lit=fx.render(grid,32,24,3,43,cpuBatch);
     check(fx.shadow&&fx.gi&&fx.reflection&&fx.ao&&fx.secondary&&fx.history);
     for(auto p:lit)check(finite(p.color));
+    float peak=0;int unstable=0;
+    for(unsigned step=44;step<76;step++){
+        auto next=fx.render(grid,32,24,3,step,cpuBatch);
+        for(size_t i=0;i<next.size();i++){
+            V diff=next[i].color-lit[i].color;
+            float change=std::max({std::abs(diff.x),std::abs(diff.y),std::abs(diff.z)});
+            peak=std::max(peak,change);unstable+=change>1.f/255;
+        }
+        lit=std::move(next);
+    }
+    std::cout<<"Static scene 32 updates: peak RGB delta "<<peak<<", pixel changes above 1/255 "<<unstable<<"\n";
+    check(unstable==0&&peak<1e-6f);
     for(auto& p:grid)p.p.z*=1.5f;
     fx.render(grid,32,24,2,44,cpuBatch);check(!fx.history);
     std::vector<V> v{{-3,-3,2},{3,-3,2},{0,3,2},{-3,-3,-2},{3,-3,-2},{0,3,-2}};

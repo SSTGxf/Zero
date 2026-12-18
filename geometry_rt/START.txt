@@ -4,15 +4,16 @@ Extract the entire artifact. Open ZeroControlCenter.exe. Keep its two test
 executables and ZERO.addon64 together. Browse to Prey.exe if needed.
 Use a known stable CPU configuration. This build uses AVX2 and FMA.
 
-Test and launch Prey runs the CPU and Direct3D WARP tests first.
+Launch / Attach starts Steam Prey or connects to an existing matching process.
+If Steam stalls, start Prey in Steam during the 90 second wait.
+Run tests is separate and checks CPU and Direct3D WARP.
 Leave GTX 570 unchecked if the card is removed. The optional Fermi test
 checks basic ray intersections only. Nothing here requires CUDA.
 
 For DX11 data, use a compatible full add-on support installation of ReShade
 in Prey. Enable the ReShade option before launching. Identical add-ons are reused. A different
 existing add-on is backed up and restored on exit. Locked files trigger process-only mode. If the host does not load
-the add-on, only process data is available. Launching through another process
-that drops the session environment can also prevent capture.
+the add-on, only process data is available. Attach alone cannot install a probe in an already running game.
 
 Enable Sample meshes to attempt one local-space snapshot every 60 presents.
 This can stall gameplay. Disable sampling to keep recording frame timings.

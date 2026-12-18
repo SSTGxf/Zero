@@ -72,8 +72,9 @@ class Center : Form {
         return dirs.Select(d=>Path.Combine(d,@"steamapps\common\Prey\Binaries\Danielle\x64\Release\Prey.exe")).FirstOrDefault(File.Exists)??"";
     }
     Center(){
+        if(File.Exists(home))home+="-Reports";
         Directory.CreateDirectory(home);
-        Text="ZERO Control Center";Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(16,22,29);ForeColor=Color.White;
+        Text="ZERO Control Center  /  Steam + Attach 1.1";Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(16,22,29);ForeColor=Color.White;
         ClientSize=new Size(760,598);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
         Put(new Label(),26,18,700,42,"ZERO    /    Control Center").Font=new Font("Segoe UI",20,FontStyle.Bold);
         subtitle=Put(new Label(),28,69,700,26,"PREY    /    DX11 diagnostics     •     In-game reflections unavailable");
@@ -87,18 +88,19 @@ class Center : Form {
         Put(sample,28,193,370,28,"Sample meshes during play (may stutter)");
         Put(new Label(),420,196,190,28,"Advisory FPS target");
         target.Minimum=30;target.Maximum=144;target.Value=60;Put(target,616,193,116,28,"60");
-        start=Btn(28,242,208,"Test and launch Prey",()=>Run(true));start.BackColor=mint;start.ForeColor=BackColor;
+        start=Btn(28,242,208,"Launch / Attach",()=>Run(true));start.BackColor=mint;start.ForeColor=BackColor;
         check=Btn(246,242,148,"Run tests",()=>Run(false));
         stop=Btn(404,242,155,"Mark event",()=>Say("Gameplay marker at "+clock.ElapsedMilliseconds+" ms"));stop.Enabled=false;
         Btn(569,242,163,"Open reports",()=>Process.Start("explorer.exe","\""+home+"\""));
         stats=Put(new Label(),28,306,700,30,"Waiting for a session");
         Put(log,28,344,704,225,"");log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.BackColor=panel;log.ForeColor=Color.White;log.BorderStyle=BorderStyle.None;log.Font=new Font("Consolas",10);
         try{path.Text=Detect();}catch(Exception e){Say(e.Message);}
-        Say("CPU and WARP tests run before launch. GTX 570 is optional.");
+        Say("Launch / Attach logs Prey. Run tests separately for CPU and WARP.");
         Say("Probe mode temporarily copies ZERO.addon64 beside Prey.exe.");
         Say("Leave probe off for process-only logging. Existing mods remain active.");
         timer.Interval=1000;timer.Tick+=OnTimer;
         FormClosing+=delegate(object sender,FormClosingEventArgs e){
+            if(waiting){cancel=true;e.Cancel=true;return;}
             if(busy){e.Cancel=true;Say("Wait until testing finishes or Prey exits.");}
         };
     }
@@ -123,37 +125,93 @@ class Center : Form {
         if(game!=null&&game.HasExited){timer.Tick-=WaitForExit;timer.Tick+=OnTimer;Finish();}
     }
     void Lock(bool b){busy=b;start.Enabled=check.Enabled=browse.Enabled=probe.Enabled=fermi.Enabled=path.Enabled=!b;}
+    bool waiting,cancel;
+    System.IO.MemoryMappedFiles.MemoryMappedFile channel;
+    static Process FindGame(string exe){
+        Process match=null;
+        foreach(var p in Process.GetProcessesByName("Prey")){
+            try{
+                if(match==null&&!p.HasExited&&String.Equals(p.MainModule.FileName,exe,StringComparison.OrdinalIgnoreCase)){
+                    match=p;continue;
+                }
+            }catch(System.ComponentModel.Win32Exception){}catch(InvalidOperationException){}
+            p.Dispose();
+        }
+        return match;
+    }
+    static Process Request(string exe,string args){
+        if(exe.IndexOf(@"\steamapps\common\",StringComparison.OrdinalIgnoreCase)>=0)
+            return Process.Start(new ProcessStartInfo("steam://rungameid/480490"){UseShellExecute=true});
+        var info=new ProcessStartInfo(exe,args){WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false};
+        info.EnvironmentVariables.Remove("ZERO_SESSION");
+        return Process.Start(info);
+    }
+    void Connect(Process p){
+        game=p;
+        if(probe.Checked){
+            try{
+                channel=System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(@"Local\ZERO.Prey."+p.Id,256);
+                using(var view=channel.CreateViewStream()){
+                    var data=System.Text.Encoding.Unicode.GetBytes(Path.GetFileName(session)+"\0");
+                    view.Write(data,0,data.Length);
+                }
+            }catch(Exception e){Say("Probe link failed: "+e.Message);}
+        }
+        cpu=p.TotalProcessorTime;clock.Restart();last=0;rows=0;
+        Say("Connected to Prey PID "+p.Id+"  |  "+session);
+        stats.Text="Recording Prey PID "+p.Id;timer.Start();stop.Enabled=true;
+    }
     async void Run(bool launch){
         Lock(true);
         try{
             session=Path.Combine(home,DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,5));
-            Directory.CreateDirectory(session);stats.Text="Running preflight";
+            Directory.CreateDirectory(session);Say("Report folder "+session);
+            if(!launch){
+            stats.Text="Running preflight";
             Say(await Task.Run(()=>Test("zero-geometry-test.exe","")));
             Say(await Task.Run(()=>Test("zero-d3d-capture-test.exe","")));
             if(fermi.Checked)Say(await Task.Run(()=>Test("zero-d3d-capture-test.exe","--fermi")));
             stats.Text="Preflight passed";
-            if(!launch){Lock(false);return;}
-            string exe=Path.GetFullPath(path.Text.Trim('"'));
+            Lock(false);return;}
+            string exe=Path.GetFullPath(path.Text.Trim().Trim('"'));
             if(!File.Exists(exe)||!Path.GetFileName(exe).Equals("Prey.exe",StringComparison.OrdinalIgnoreCase))throw new Exception("Browse to Prey.exe.");
-            if(Process.GetProcessesByName("Prey").Length!=0)throw new Exception("Close Prey before launching.");
-            File.WriteAllText(Path.Combine(home,"game.txt"),exe);
-            var info=new ProcessStartInfo(exe){WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false};
-            info.EnvironmentVariables.Remove("ZERO_SESSION");
+            try{File.WriteAllText(Path.Combine(home,"game.txt"),exe);}catch(Exception err){Say(err.Message);}
             WriteControls();
             File.WriteAllText(FileIn("process.csv"),"elapsed_ms,prey_cpu_percent,working_set_bytes,busiest_3d_engine_percent\r\n");
+            var running=FindGame(exe);
+            if(running!=null){
+                Say("Already running. Only previously loaded probes can supply DX11 data.");
+                Connect(running);return;
+            }
             if(probe.Checked){
-                string dst=Path.Combine(info.WorkingDirectory,"ZERO.addon64");
+                string dst=Path.Combine(Path.GetDirectoryName(exe),"ZERO.addon64");
                 try{
                     Stage(Path.Combine(bin,"ZERO.addon64"),dst);
-                    info.EnvironmentVariables["ZERO_SESSION"]=session;
+
                 }catch(Exception err){
                     Say("Probe unavailable at "+dst+" ("+err.Message+"). Continuing with process logging only.");
                 }
             }
-            Say("Launching "+exe);
-            game=Process.Start(info);clock.Restart();last=0;cpu=TimeSpan.Zero;rows=0;
-            Say("Started Prey PID "+game.Id);timer.Start();stop.Enabled=true;
-        }catch(Exception e){Say(e.ToString());stats.Text="Stopped. See log.";Cleanup();Lock(false);}
+            Say("Requesting "+exe);
+            waiting=true;cancel=false;
+            try{using(var request= Request(exe,"")){}}
+            catch(Exception err){Say(err.ToString());}
+            Say("If Prey does not open, start it manually in Steam. Close this window to cancel.");
+            for(int i=0;i<180&&!cancel;i++){
+                stats.Text="Waiting for Prey  /  "+(90-i/2)+" seconds remaining";
+                await Task.Delay(500);
+                if(cancel)break;
+                var found=FindGame(exe);
+                if(found==null)continue;
+                await Task.Delay(1500);
+                if(found.HasExited||cancel){found.Dispose();continue;}
+                waiting=false;Connect(found);return;
+            }
+            waiting=false;Cleanup();Lock(false);
+            if(cancel){Close();return;}
+            stats.Text="No matching Prey process. Check the selected path and use Launch / Attach again.";
+            Say(stats.Text);
+        }catch(Exception e){waiting=false;Say(e.ToString());stats.Text="Stopped. See log.";Cleanup();Lock(false);}
     }
     string currentControls;
     void WriteControls(){
@@ -162,7 +220,7 @@ class Center : Form {
         File.WriteAllText(FileIn("controls.txt"),value);currentControls=value;
     }
     void Tick(){
-        if(game.HasExited){Say("Prey exit code "+game.ExitCode);Finish();return;}
+        if(game.HasExited){Say("Prey exited.");Finish();return;}
         game.Refresh();long ms=clock.ElapsedMilliseconds;var t=game.TotalProcessorTime;
         double usage=(t-cpu).TotalMilliseconds*100/Math.Max(1,ms-last)/Environment.ProcessorCount;
         cpu=t;last=ms;rows++;WriteControls();
@@ -196,6 +254,7 @@ class Center : Form {
         Say(old==null?"Temporary add-on installed.":"Previous add-on backed up at "+old);
     }
     void Cleanup(){
+        if(channel!=null){channel.Dispose();channel=null;}
         if(installed==null)return;
         try{
             if(File.Exists(installed)){
@@ -253,12 +312,28 @@ class Center : Form {
         finally{ReleaseCounters();Cleanup();Lock(false);if(game!=null)game.Dispose();game=null;}
     }
     [STAThread] static int Main(string[] args){
+        if(args.Contains("--fake-game")){System.Threading.Thread.Sleep(4000);return 0;}
+        try{
         Application.EnableVisualStyles();
         if(args.Contains("--test")){
             using(var form=new Center()){
                 var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString())).FullName;
                 try{
                     form.CheckStage(dir);
+                    string exe=Path.Combine(dir,"Prey.exe");
+                    File.Copy(Application.ExecutablePath,exe);
+                    form.session=dir;form.probe.Checked=true;
+                    using(var request=Request(exe,"--fake-game")){
+                        System.Threading.Thread.Sleep(500);
+                        var found=FindGame(exe);
+                        if(found==null||found.Id!=request.Id)return 3;
+                        form.Connect(found);
+                        form.Tick();
+                        if(!File.Exists(form.FileIn("process.csv"))||form.channel==null)return 4;
+                        if(!request.WaitForExit(10000))return 5;
+                        form.Tick();
+                        if(!File.Exists(form.FileIn("summary.txt"))||form.channel!=null)return 6;
+                    }
                     File.WriteAllText(Path.Combine(dir,"frames.csv"),"header\n1,10,0,0,0,0,50,2,0\n2,30,0,0,0,0,50,2,0\n");
                     if(!Summary(dir,2).Contains("50.0 presents/s, P95 30.00"))return 2;
                     Test("zero-geometry-test.exe","");Test("zero-d3d-capture-test.exe","");
@@ -267,5 +342,10 @@ class Center : Form {
             return 0;
         }
         Application.Run(new Center());return 0;
+        }catch(Exception err){
+            if(args.Contains("--test"))Console.Error.WriteLine(err);
+            else MessageBox.Show(err.ToString(),"ZERO startup failure");
+            return 1;
+        }
     }
 }

@@ -103,8 +103,23 @@ void present(api::command_queue*,api::swapchain* swap,const api::rect*,const api
         if(!frame){
             wchar_t path[32768]{};
             auto n=GetEnvironmentVariableW(L"ZERO_SESSION",path,32768);
-            if(!n||n>=32768)return;
-            root=path;
+            if(n&&n<32768)root=path;
+            else{
+                auto key=std::wstring(L"Local\\ZERO.Prey.")+std::to_wstring(GetCurrentProcessId());
+                HANDLE link=OpenFileMappingW(FILE_MAP_READ,FALSE,key.c_str());
+                if(!link)return;
+                auto view=MapViewOfFile(link,FILE_MAP_READ,0,0,256);
+                CloseHandle(link);
+                if(!view)return;
+                wchar_t leaf[129]{};
+                memcpy(leaf,view,256);
+                UnmapViewOfFile(view);
+                if(wcslen(leaf)!=21||wcsspn(leaf,L"0123456789abcdef-")!=21)return;
+                n=GetEnvironmentVariableW(L"LOCALAPPDATA",path,32768);
+                if(!n||n>=32768)return;
+                root=std::filesystem::path(path)/(std::filesystem::is_regular_file(std::filesystem::path(path)/"ZERO")?"ZERO-Reports":"ZERO")/leaf;
+                if(!std::filesystem::exists(root/"controls.txt"))return;
+            }
             frames.open(root/"frames.csv");detail.open(root/"geometry.csv");bindings.open(root/"bindings.csv");
             if(!frames||!detail)return;
             frames<<"frame,present_interval_ms,indexed_draws,submitted_indices,instanced_draws,skips,advised_scale,advised_segments,composited\n";
@@ -134,7 +149,7 @@ BOOL WINAPI DllMain(HMODULE module,DWORD reason,LPVOID){
     if(reason==DLL_PROCESS_ATTACH){
         wchar_t path[MAX_PATH]{};
         GetModuleFileNameW(nullptr,path,MAX_PATH);
-        if(_wcsicmp(std::filesystem::path(path).filename().c_str(),L"Prey.exe")||!GetEnvironmentVariableW(L"ZERO_SESSION",nullptr,0))return FALSE;
+        if(_wcsicmp(std::filesystem::path(path).filename().c_str(),L"Prey.exe"))return FALSE;
         if(!reshade::register_addon(module))return FALSE;
         reshade::register_event<Event::init_pipeline>(init);
         reshade::register_event<Event::destroy_pipeline>(destroy);

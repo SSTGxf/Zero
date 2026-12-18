@@ -74,7 +74,7 @@ class Center : Form {
     Center(){
         if(File.Exists(home))home+="-Reports";
         Directory.CreateDirectory(home);
-        Text="ZERO Control Center  /  Combined RT 1.2";Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(16,22,29);ForeColor=Color.White;
+        Text="ZERO Control Center  /  Combined RT 1.2.1";Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(16,22,29);ForeColor=Color.White;
         ClientSize=new Size(760,598);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
         Put(new Label(),26,18,700,42,"ZERO    /    Control Center").Font=new Font("Segoe UI",20,FontStyle.Bold);
         subtitle=Put(new Label(),28,69,700,26,"PREY    /    DX11    /    Experimental visible-surface ray tracing");

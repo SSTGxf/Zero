@@ -9,15 +9,15 @@ using Texture=ComPtr<ID3D11Texture2D>;
 struct Live {
     Lighting fx;
     std::unique_ptr<GpuQuery> gpu;
-    Texture zcopy,colors,original,patch;
+    Texture zcopy,colors,original,patch,guide,currentZ;
     ComPtr<ID3D11DeviceContext> deferred;
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
-    ComPtr<ID3D11SamplerState> linear;
+
     D3D11_TEXTURE2D_DESC desc{};
     DXGI_FORMAT zfmt{},inputFormat{};
     bool pending=false,ready=false;
-    unsigned serial=0;
+    unsigned serial=0,captured=0,litFrame=0;
     struct Read {
         ID3D11DeviceContext* c; ID3D11Texture2D* t;
         D3D11_MAPPED_SUBRESOURCE m{};
@@ -49,10 +49,7 @@ struct Live {
         require(d->CreateDeferredContext(0,&deferred));
         require(d->CreateVertexShader(zero_vs,sizeof(zero_vs),nullptr,&vs));
         require(d->CreatePixelShader(zero_ps,sizeof(zero_ps),nullptr,&ps));
-        D3D11_SAMPLER_DESC sd{};sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-        sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
-        sd.ComparisonFunc=D3D11_COMPARISON_NEVER;sd.MaxLOD=D3D11_FLOAT32_MAX;
-        require(d->CreateSamplerState(&sd,&linear));
+        currentZ=make(d,z,D3D11_BIND_SHADER_RESOURCE);
         desc=a;zfmt=z.Format;
     }
     void compute(ID3D11Device* d,Read& depth,Read& rgb,Settings cfg,bool fermi){
@@ -82,25 +79,35 @@ struct Live {
             return hits;
         });
         std::vector<std::array<float,4>> pixels;
-        for(auto& p:out)pixels.push_back({p.color.x,p.color.y,p.color.z,0});
+        for(auto& p:out)pixels.push_back({p.color.x,p.color.y,p.color.z,p.depth});
         auto a=desc;a.Width=w;a.Height=h;a.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;
         a.MiscFlags=0;a.BindFlags=D3D11_BIND_SHADER_RESOURCE;a.Usage=D3D11_USAGE_IMMUTABLE;a.CPUAccessFlags=0;
         D3D11_SUBRESOURCE_DATA init{pixels.data(),UINT(w*16),0};
-        require(d->CreateTexture2D(&a,&init,patch.ReleaseAndGetAddressOf()));ready=true;
+        require(d->CreateTexture2D(&a,&init,patch.ReleaseAndGetAddressOf()));for(size_t i=0;i<grid.size();++i){
+            auto c=grid[i].color;
+            pixels[i]={c.x,c.y,c.z,low*2>valid?1.f:0.f};
+        }
+        require(d->CreateTexture2D(&a,&init,guide.ReleaseAndGetAddressOf()));
+        ready=true;litFrame=captured;
     }
-    void blend(ID3D11Device* d,ID3D11DeviceContext* ctx,ID3D11Texture2D* back){
-        ComPtr<ID3D11ShaderResourceView> base,delta;
+    void blend(ID3D11Device* d,ID3D11DeviceContext* ctx,ID3D11Texture2D* back,ID3D11Texture2D* depth){
+        ComPtr<ID3D11ShaderResourceView> base,delta,ref,zview;
         ComPtr<ID3D11RenderTargetView> target;
         require(d->CreateShaderResourceView(original.Get(),nullptr,&base));
         require(d->CreateShaderResourceView(patch.Get(),nullptr,&delta));
         require(d->CreateRenderTargetView(back,nullptr,&target));
-        auto c=deferred.Get();c->CopyResource(original.Get(),back);
+        require(d->CreateShaderResourceView(guide.Get(),nullptr,&ref));
+        D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Format=zfmt==DXGI_FORMAT_R24G8_TYPELESS?DXGI_FORMAT_R24_UNORM_X8_TYPELESS:DXGI_FORMAT_R32_FLOAT;
+        view.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;view.Texture2D.MipLevels=1;
+        require(d->CreateShaderResourceView(currentZ.Get(),&view,&zview));
+        auto c=deferred.Get();c->CopyResource(currentZ.Get(),depth);c->CopyResource(original.Get(),back);
         c->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
         D3D11_VIEWPORT viewport{0,0,float(desc.Width),float(desc.Height),0,1};c->RSSetViewports(1,&viewport);
         c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         c->VSSetShader(vs.Get(),nullptr,0);c->PSSetShader(ps.Get(),nullptr,0);
-        ID3D11ShaderResourceView* views[]{base.Get(),delta.Get()};
-        c->PSSetShaderResources(0,2,views);c->PSSetSamplers(0,1,linear.GetAddressOf());c->Draw(3,0);
+        ID3D11ShaderResourceView* views[]{base.Get(),delta.Get(),ref.Get(),zview.Get()};
+        c->PSSetShaderResources(0,4,views);c->Draw(3,0);
         ComPtr<ID3D11CommandList> list;require(c->FinishCommandList(FALSE,&list));ctx->ExecuteCommandList(list.Get(),TRUE);
     }
     bool tick(ID3D11Texture2D* back,ID3D11Texture2D* depth,Settings cfg,bool fermi,unsigned index){
@@ -115,9 +122,10 @@ struct Live {
             if(zr.m.pData&&cr.m.pData){pending=false;compute(d.Get(),zr,cr,cfg,fermi);}
         }
         if(!pending&&index%unsigned(cfg.scale<=25?4:2)==0){
-            c->CopyResource(zcopy.Get(),depth);c->CopyResource(colors.Get(),back);pending=true;
+            c->CopyResource(zcopy.Get(),depth);c->CopyResource(colors.Get(),back);pending=true;captured=index;
         }
-        if(ready)blend(d.Get(),c.Get(),back);
+        if(index-litFrame>4)ready=false;
+        if(ready)blend(d.Get(),c.Get(),back,depth);
         return ready;
     }
 };

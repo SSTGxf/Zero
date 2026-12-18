@@ -57,6 +57,24 @@ int main(int argc,char** argv) try {
         changed+=reinterpret_cast<unsigned*>(static_cast<char*>(image.pData)+image.RowPitch*y)[x]!=0xff808080u;
     ctx->Unmap(read.Get(),0);
     if(!changed)throw std::runtime_error("composite unchanged");
+    auto reject=[&](unsigned expected){
+        std::fill(color.begin(),color.end(),expected);
+        ctx->UpdateSubresource(back.Get(),0,nullptr,color.data(),256,0);
+        live.blend(device.Get(),ctx.Get(),back.Get(),depth.Get());
+        ctx->CopyResource(read.Get(),back.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};require(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&m));
+        int leaks=0;
+        for(int y=0;y<36;y++)for(int x=0;x<64;x++)
+            leaks+=reinterpret_cast<unsigned*>(static_cast<char*>(m.pData)+m.RowPitch*y)[x]!=expected;
+        ctx->Unmap(read.Get(),0);
+        if(leaks)throw std::runtime_error("stale lighting leaked");
+    };
+    reject(0xff102030u);
+    std::fill(z.begin(),z.end(),.25f);
+    require(device->CreateTexture2D(&a,&initial,src.ReleaseAndGetAddressOf()));
+    ctx->CopyResource(depth.Get(),src.Get());
+    reject(0xff808080u);
+    std::cout<<"PASS: color and depth changes reject stale lighting\n";
     std::cout<<"PASS: combined depth BVH, temporal history and RTV composite, changed pixels "<<changed<<"\n";
     return 0;
 } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

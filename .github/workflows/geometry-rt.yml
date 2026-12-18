@@ -1,0 +1,28 @@
+name: Geometry RT experimental validation
+on:
+  push:
+    paths:
+      - 'geometry_rt/**'
+      - 'rt_geometry.h'
+      - '.github/workflows/geometry-rt.yml'
+  workflow_dispatch:
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test (CPU + WARP)
+        shell: cmd
+        run: geometry_rt\build.cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zero-geometry-windows-test
+          path: |
+            build/zero-geometry-test.exe
+            build/zero-d3d-capture-test.exe
+            build/geometry-reflection.ppm
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: g++ -std=c++20 -O2 -mavx2 -mfma -Wall -Wextra -Werror geometry_rt/test.cpp -o /tmp/geometry-test && /tmp/geometry-test

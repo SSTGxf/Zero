@@ -1,4 +1,11 @@
 # ZERO
+
+<p align="center">
+  <img src="https://img.shields.io/badge/TYPE-Compute-17b8a6?style=for-the-badge" alt="TYPE Compute" />
+  <img src="https://img.shields.io/badge/CPU-Zen%202-64748b?style=for-the-badge" alt="CPU Zen 2" />
+  <img src="https://img.shields.io/badge/OS-Windows%20x64-2563eb?style=for-the-badge" alt="OS Windows x64" />
+  <img src="https://img.shields.io/badge/MATH-FP32-22c55e?style=for-the-badge" alt="MATH FP32" />
+</p>
 Zen Execution & Runtime Optimization · v0.3.1 · Orchestrator
 
 A Windows x64 CPU profiler and experimental FP32 matrix engine for Zen 2. Orchestrator tests alternative ways to divide a matrix multiply among cores and checks each result against FP64. The first target is the Ryzen 7 3800X.
